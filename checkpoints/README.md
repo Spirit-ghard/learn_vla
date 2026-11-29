@@ -20,17 +20,22 @@
 
 ## 使用方式
 
-从 GitHub Releases 下载对应压缩包并解压到 `checkpoints/` 目录后：
+从 GitHub Releases 下载对应压缩包并解压到云端 `/root/gpufree-data/remote_infer_ckpt/<模型ID>`（或本机 `checkpoints/`）：
 
 ```bash
-tar xzf act_so101_table_21ep_30k.tar.gz -C checkpoints/
+tar xzf act_so101_table_21ep_30k.tar.gz -C /root/gpufree-data/remote_infer_ckpt/
+mv /root/gpufree-data/remote_infer_ckpt/act_so101_table_030000 \
+   /root/gpufree-data/remote_infer_ckpt/act_so101_table_30k
 ```
 
-本地推理（指定解压后的目录）：
+远端服务器启动推理服务：
 
 ```bash
-python3 scripts/run_policy_client.py \
-  --local_policy_server \
-  --policy_path checkpoints/act_so101_table_030000 \
-  --policy_type act
+/root/gpufree-data/lerobot05/bin/python remote_infer/serve_lerobot_policy.py
+```
+
+本机按简短 ID 连接推理：
+
+```bash
+python3 scripts/run_policy_client.py --id act_so101_table_30k
 ```

@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""为 IsaacLab 客户端运行 LeRobot 官方异步策略服务。"""
+"""远端（或本机）LeRobot 官方异步策略推理服务端。
+
+支持两种权重选择方式：
+1. 按客户端传入的简短 --id 在 --ckpt_dir（云端默认 /root/gpufree-data/remote_infer_ckpt）中查找；
+2. 服务端启动时直接传 --policy_path 固定使用某个 checkpoint（忽略客户端 --id）。
+"""
 
 from __future__ import annotations
 
 import argparse
 import io
+import json
 import pickle
 from collections.abc import Iterator
 from concurrent import futures
@@ -13,14 +19,78 @@ from pathlib import Path
 import grpc
 
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+CLOUD_CKPT_DIR = Path("/root/gpufree-data/remote_infer_ckpt")
+DEFAULT_CKPT_DIR = CLOUD_CKPT_DIR if CLOUD_CKPT_DIR.exists() else PROJECT_ROOT / "checkpoints"
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="通过 gRPC 提供 LeRobot 异步策略推理。")
     parser.add_argument("--host", default="127.0.0.1", help="服务监听地址。")
     parser.add_argument("--port", type=int, default=8080, help="服务端口。")
     parser.add_argument("--fps", type=int, default=30, help="动作块时间戳使用的策略频率。")
+    parser.add_argument(
+        "--ckpt_dir",
+        type=Path,
+        default=DEFAULT_CKPT_DIR,
+        help="按客户端 --id 查找权重的目录（云端默认 /root/gpufree-data/remote_infer_ckpt）。",
+    )
+    parser.add_argument(
+        "--policy_path",
+        type=Path,
+        default=None,
+        help="可选：服务端直接固定使用该路径的 checkpoint（设置后忽略客户端传入的 --id）。",
+    )
     parser.add_argument("--inference_latency", type=float, default=0.0, help="可选最小推理周期（秒）。")
     parser.add_argument("--obs_queue_timeout", type=float, default=2.0, help="GetActions 等待新观测超时（秒）。")
-    return parser.parse_args()
+    args = parser.parse_args()
+    args.ckpt_dir = args.ckpt_dir.expanduser().resolve()
+    if args.policy_path is not None:
+        args.policy_path = args.policy_path.expanduser().resolve()
+    return args
+
+
+def list_available_ckpt_ids(ckpt_dir: Path) -> list[str]:
+    """列出 ckpt_dir 下可用的 checkpoint ID（包含 config.json 的目录）。"""
+    if not ckpt_dir.is_dir():
+        return []
+    return sorted(
+        entry.name.removesuffix(".ckpt")
+        for entry in ckpt_dir.iterdir()
+        if entry.is_dir() and (entry / "config.json").is_file()
+    )
+
+
+def resolve_checkpoint(
+    *,
+    requested: str,
+    ckpt_dir: Path,
+    fixed_policy_path: Path | None,
+) -> tuple[str, str | None]:
+    """解析最终 checkpoint 路径，并从 config.json 自动读取策略类型。"""
+    if fixed_policy_path is not None:
+        resolved = fixed_policy_path
+    else:
+        candidates = [
+            ckpt_dir / requested,
+            ckpt_dir / f"{requested}.ckpt",
+            Path(requested).expanduser(),
+        ]
+        resolved = next((p for p in candidates if p.exists()), None)
+        if resolved is None:
+            # 形如 HuggingFace repo_id（org/model）则原样交给 LeRobot 处理。
+            if "/" in requested and not requested.startswith((".", "/", "~")):
+                return requested, None
+            available = list_available_ckpt_ids(ckpt_dir)
+            raise FileNotFoundError(
+                f"在 {ckpt_dir} 中找不到模型 id={requested!r}；当前可用 ID：{available}"
+            )
+
+    policy_type = None
+    config_file = resolved / "config.json"
+    if config_file.is_file():
+        policy_type = json.loads(config_file.read_text(encoding="utf-8")).get("type")
+    return str(resolved), policy_type
 
 
 def receive_bytes_in_chunks(request_iterator: Iterator) -> bytes:
@@ -38,8 +108,8 @@ def receive_bytes_in_chunks(request_iterator: Iterator) -> bytes:
     raise ValueError("观测流在 TRANSFER_END 之前结束。")
 
 
-def create_policy_server(config):
-    """包装官方 PolicyServer，适配 IsaacLab Python 3.10 的跨版本传输格式。"""
+def create_policy_server(config, *, ckpt_dir: Path, fixed_policy_path: Path | None):
+    """包装官方 PolicyServer，支持服务端按 ID / 固定路径解析 checkpoint 及跨版本传输。"""
     import lerobot.async_inference.policy_server as policy_server_module
     from lerobot.async_inference.helpers import RemotePolicyConfig, TimedObservation
     from lerobot.async_inference.policy_server import PolicyServer
@@ -53,6 +123,21 @@ def create_policy_server(config):
     class Adapter(PolicyServer):
         def SendPolicyInstructions(self, request, context):  # noqa: N802
             wire_config = pickle.loads(request.data)  # nosec B301: trusted client only.
+            requested = str(wire_config["pretrained_name_or_path"])
+            resolved_path, detected_type = resolve_checkpoint(
+                requested=requested,
+                ckpt_dir=ckpt_dir,
+                fixed_policy_path=fixed_policy_path,
+            )
+            wire_config["pretrained_name_or_path"] = resolved_path
+            if detected_type:
+                wire_config["policy_type"] = detected_type
+
+            print(
+                f"[策略服务端] 加载模型：请求={requested} -> 实际路径={resolved_path} "
+                f"类型={wire_config['policy_type']} 设备={wire_config['device']}",
+                flush=True,
+            )
             official_config = RemotePolicyConfig(**wire_config)
             official_request = services_pb2.PolicySetup(
                 data=pickle.dumps(official_config, protocol=pickle.HIGHEST_PROTOCOL)
@@ -107,15 +192,25 @@ def main() -> None:
         inference_latency=args.inference_latency,
         obs_queue_timeout=args.obs_queue_timeout,
     )
-    policy_server = create_policy_server(config)
+    policy_server = create_policy_server(
+        config,
+        ckpt_dir=args.ckpt_dir,
+        fixed_policy_path=args.policy_path,
+    )
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=4))
     services_pb2_grpc.add_AsyncInferenceServicer_to_server(policy_server, server)
     bound_port = server.add_insecure_port(f"{config.host}:{config.port}")
     if bound_port == 0:
         raise RuntimeError(f"无法将 gRPC 服务绑定到 {config.host}:{config.port}。")
 
+    if args.policy_path is not None:
+        ckpt_info = f"固定权重={args.policy_path}"
+    else:
+        available = list_available_ckpt_ids(args.ckpt_dir)
+        ckpt_info = f"权重目录={args.ckpt_dir} 可用ID={available}"
+
     print(
-        f"[策略服务端] 已启动：监听地址={config.host} 端口={bound_port} 策略频率={config.fps}Hz",
+        f"[策略服务端] 已启动：监听地址={config.host}:{bound_port} 策略频率={config.fps}Hz {ckpt_info}",
         flush=True,
     )
     server.start()

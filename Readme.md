@@ -2,11 +2,17 @@
 
 ## 远程服务器推理（推荐）
 
-终端一在远程服务器上启动 Policy Server（监听回环地址，由客户端通过 SSH 隧道转发）：
+终端一在远程服务器上启动 Policy Server（默认自动扫描 `/root/gpufree-data/remote_infer_ckpt` 下的权重目录，也可用 `--policy_path` 直接固定指定某个权重）：
 
 ```bash
-conda activate lerobot05
-python3 scripts/serve_lerobot_policy.py --host 127.0.0.1 --port 8080 --fps 30
+# 方式 1：按客户端传入的 --id 自动在 remote_infer_ckpt 下查找（推荐）
+/root/gpufree-data/lerobot05/bin/python \
+  /root/gpufree-data/lwh_robot_learning/remote_infer/serve_lerobot_policy.py
+
+# 方式 2：服务端直接固定指定权重路径（忽略客户端 --id）
+/root/gpufree-data/lerobot05/bin/python \
+  /root/gpufree-data/lwh_robot_learning/remote_infer/serve_lerobot_policy.py \
+  --policy_path /root/gpufree-data/remote_infer_ckpt/act_so101_table_30k
 ```
 
 看到 `[策略服务端] 已启动` 后保持终端运行。
@@ -17,17 +23,15 @@ python3 scripts/serve_lerobot_policy.py --host 127.0.0.1 --port 8080 --fps 30
 configs/remote_policy_server_config.py
 ```
 
-该文件已经填写当前服务器的 IP、SSH 端口、密码、PolicyServer 路径和 checkpoint 路径。
-服务器实例发生变化时直接修改其中的 `host`、`port` 和 `password`。配置文件权限会自动
-设为 `600`，并已加入 `.gitignore`，不会推送到远端仓库。
+服务器实例变化时直接修改其中的 `host`、`port` 和 `password`，并可通过 `policy_id` 设置默认模型 ID。配置文件权限会自动设为 `600`，并已加入 `.gitignore`，不会推送到远端仓库。
 
-终端二在本机启动 Isaac Sim。客户端会读取配置并自动认证、建立和回收 SSH 隧道：
+终端二在本机启动 Isaac Sim。客户端只需传简短 `--id`（不填则使用配置里的默认 `policy_id`），并自动建立和回收 SSH 隧道：
 
 ```bash
 conda activate isaac
 cd /home/a/lwh_code/lwh_robot_learning
 
-python3 scripts/run_policy_client.py
+python3 scripts/run_policy_client.py --id act_so101_table_30k
 ```
 
 出现 `[策略客户端] 已就绪，等待按 B 开始` 后操作 Isaac Sim 窗口：
@@ -50,7 +54,7 @@ R/N 后不会自动继续推理，需要再次按 B。`--policy_path` 是服务�
 conda activate lerobot05
 cd /home/a/lwh_code/lwh_robot_learning
 
-python3 scripts/serve_lerobot_policy.py \
+python3 remote_infer/serve_lerobot_policy.py \
   --host 127.0.0.1 \
   --port 8080 \
   --fps 30
@@ -101,13 +105,15 @@ python3 scripts/run_policy_client.py \
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `--host` | `127.0.0.1` | 服务监听地址。本机使用保持不变；远程服务器可使用 `0.0.0.0`，但推荐通过 SSH 隧道连接。 |
-| `--port` | `8080` | gRPC 服务端口，必须与客户端 `--server_address` 一致。 |
+| `--host` | `127.0.0.1` | 服务监听地址。本机使用保持不变；远程服务器推荐使用回环地址 + SSH 隧道。 |
+| `--port` | `8080` | gRPC 服务端口，必须与客户端转发端口一致。 |
 | `--fps` | `30` | action chunk 的时间基准，应与数据集和策略执行频率一致。 |
+| `--ckpt_dir` | `/root/gpufree-data/remote_infer_ckpt`（云端）或 `checkpoints/`（本机） | 服务端按客户端 `--id` 查找权重的目录。 |
+| `--policy_path` | 未设置 | 可选；服务端直接固定使用该路径的 checkpoint，设置后忽略客户端 `--id`。 |
 | `--inference_latency` | `0` | 强制设置的最小推理周期。正常使用保持 `0`，由真实推理耗时决定。 |
 | `--obs_queue_timeout` | `2` | 服务端等待新 observation 的超时时间，单位为秒。 |
 
-服务端不需要填写 checkpoint。checkpoint 由客户端握手时通过 `--policy_path` 指定。
+客户端可通过 `--id <模型ID>` 让服务端在 `--ckpt_dir` 下自动匹配权重并读取 `config.json` 中的策略类型；也可以在服务端启动时直接传 `--policy_path` 固定权重。
 
 ## 客户端参数
 
@@ -122,7 +128,8 @@ python3 scripts/run_policy_client.py \
 | `--ssh_user` | `root` | SSH 登录用户。 |
 | `--ssh_local_port` | `18080` | 客户端内部使用的本地转发端口；被占用时可换一个。 |
 | `--ssh_remote_port` | `8080` | 服务器回环地址上的 PolicyServer 端口。 |
-| `--policy_path` | `checkpoints/act_so101_table_030000` | 服务端能够访问的 LeRobot checkpoint 路径。远程运行时必须填写服务器上的路径。 |
+| `--id` | `act_so101_table_30k` | 简短模型 ID，服务端会在 `--ckpt_dir`（云端默认 `remote_infer_ckpt`）中查找对应权重；无需在本机填写云端绝对路径。 |
+| `--policy_path` | 未设置 | 可选；显式指定 checkpoint 路径，设置后覆盖 `--id`。 |
 | `--policy_type` | `act` | LeRobot 策略类型，当前 checkpoint 使用 ACT。 |
 | `--policy_device` | `cuda` | PolicyServer 加载模型的设备。使用服务器 GPU 时保持 `cuda`；本机显存不足时改为 `cpu`。 |
 | `--actions_per_chunk` | `60` | 每次推理返回的动作数量，即当前配置下约 2 秒动作。 |
@@ -160,10 +167,10 @@ render_interval=2
 远程模式需要修改的内容都在 `configs/remote_policy_server_config.py`：
 
 ```text
-host           服务器 IP
-port           云平台当前映射的 SSH 端口
-password       SSH 密码
-policy_path    服务器上的 checkpoint 绝对路径
+host        服务器 IP
+port        云平台当前映射的 SSH 端口
+password    SSH 密码
+policy_id   默认请求的模型 ID（对应云端 remote_infer_ckpt/<policy_id>）
 ```
 
 无论本机还是远程模式，客户端只发送：

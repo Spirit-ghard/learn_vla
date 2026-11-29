@@ -19,7 +19,7 @@ from typing import Any
 from isaac_runtime import ensure_isaac_runtime
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_POLICY_PATH = PROJECT_ROOT / "checkpoints/act_so101_table_030000"
+DEFAULT_POLICY_ID = "act_so101_table_30k"
 DEFAULT_TASK_DESCRIPTION = "Move the rod into the placement tray."
 DEFAULT_REMOTE_CONFIG_PATH = PROJECT_ROOT / "configs/remote_policy_server_config.py"
 
@@ -59,11 +59,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ssh_remote_port", type=int, default=remote_config.get("remote_port", 8080), help="远端服务端口。")
     parser.add_argument("--ssh_connect_timeout_s", type=float, default=60.0, help="SSH 隧道建立超时时间（秒）。")
     parser.add_argument(
-        "--policy_path",
-        default=remote_config.get("policy_path", str(DEFAULT_POLICY_PATH)),
-        help="策略服务端可访问的 checkpoint 路径或 Hugging Face 仓库 ID。",
+        "--id",
+        dest="policy_id",
+        default=remote_config.get("policy_id", DEFAULT_POLICY_ID),
+        help="远端/本地权重目录中的简短模型 ID（例如 act_so101_table_30k）；若服务端已固定 --policy_path 则可忽略。",
     )
-    parser.add_argument("--policy_type", default="act", help="LeRobot 策略类型。")
+    parser.add_argument(
+        "--policy_path",
+        default=None,
+        help="可选：显式指定完整 checkpoint 路径（设置后覆盖 --id）。",
+    )
+    parser.add_argument("--policy_type", default="act", help="LeRobot 策略类型（服务端也会自动从 config.json 读取）。")
     parser.add_argument("--policy_device", default=remote_config.get("policy_device", "cuda"), help="服务端推理设备。")
     parser.add_argument("--actions_per_chunk", type=int, default=60, help="每次推理返回的动作数。")
     parser.add_argument("--chunk_size_threshold", type=float, default=0.65, help="队列低于该比例时预取下一块。")
@@ -91,6 +97,7 @@ def parse_args() -> argparse.Namespace:
         args.ssh_password = None
     if args.num_envs != 1:
         parser.error("异步策略客户端目前只支持 --num_envs 1。")
+    args.policy_target = args.policy_path or args.policy_id
     args.enable_cameras = True
     return args
 
@@ -354,7 +361,7 @@ def main() -> None:
         client = IsaacLabAsyncPolicyClient(
             server_address=server_address,
             policy_type=args_cli.policy_type,
-            policy_path=args_cli.policy_path,
+            policy_path=args_cli.policy_target,
             policy_device=args_cli.policy_device,
             actions_per_chunk=args_cli.actions_per_chunk,
             chunk_size_threshold=args_cli.chunk_size_threshold,
