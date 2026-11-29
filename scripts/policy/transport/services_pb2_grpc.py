@@ -2,7 +2,7 @@
 """Client and server classes corresponding to protobuf-defined services."""
 import grpc
 
-from lwh_isaaclab_tasks.policy.transport import services_pb2 as lwh__isaaclab__tasks_dot_policy_dot_transport_dot_services__pb2
+from . import services_pb2 as lwh__isaaclab__tasks_dot_policy_dot_transport_dot_services__pb2
 
 
 class LearnerServiceStub(object):

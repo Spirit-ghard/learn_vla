@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Convert LWH IsaacLab HDF5 recordings into LeRobotDataset v3."""
+"""将 scripts/record_hdf5.py 录制的 HDF5 数据转换为 LeRobotDataset v3。"""
 
 from __future__ import annotations
 
 import argparse
 import json
 import shutil
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -19,132 +18,58 @@ DEFAULT_TASK_DESCRIPTION = "Move the rod into the placement tray."
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description=(
-            "Convert HDF5 files produced by scripts/record_hdf5.py into a LeRobotDataset v3 directory. "
-            "Run this in a LeRobot Python environment, not inside IsaacSim."
-        )
+        description="将 HDF5 录制数据转换为 LeRobotDataset v3（请在 LeRobot 环境中运行）。"
     )
-    parser.add_argument("--input", type=Path, required=True, help="Input HDF5 file.")
-    parser.add_argument("--repo_id", default="lwh/so101_table", help="LeRobot dataset repo id.")
-    parser.add_argument(
-        "--output_dir",
-        type=Path,
-        default=None,
-        help="LeRobot dataset root directory. If omitted, LeRobot uses its default cache path.",
-    )
-    parser.add_argument("--fps", type=int, default=None, help="Target LeRobot dataset FPS. Defaults to HDF5 metadata.")
-    parser.add_argument("--robot_type", default=None, help="LeRobot robot_type. Defaults to HDF5 metadata.")
-    parser.add_argument(
-        "--task_description",
-        default=DEFAULT_TASK_DESCRIPTION,
-        help="Natural-language task string stored in LeRobot frames.",
-    )
+    parser.add_argument("--input", type=Path, required=True, help="输入 HDF5 文件。")
+    parser.add_argument("--repo_id", default="lwh/so101_table", help="LeRobot 数据集 repo_id。")
+    parser.add_argument("--output_dir", type=Path, default=None, help="输出目录，不填则使用 LeRobot 默认缓存目录。")
+    parser.add_argument("--fps", type=int, default=None, help="目标帧率，默认读取 HDF5 metadata。")
+    parser.add_argument("--robot_type", default=None, help="robot_type，默认读取 HDF5 metadata。")
+    parser.add_argument("--task_description", default=DEFAULT_TASK_DESCRIPTION, help="写入帧中的任务描述文本。")
     parser.add_argument(
         "--camera_keys",
         default=None,
-        help=(
-            "Comma-separated camera keys to convert. Defaults to HDF5 training_camera_keys; "
-            "standard dual/triple recordings use front,wrist. overview is never included "
-            "unless explicitly requested."
-        ),
+        help="逗号分隔的相机列表，默认读取 training_camera_keys（通常为 front,wrist，不含 overview）。",
     )
-    parser.add_argument(
-        "--episodes",
-        default="successful",
-        choices=["successful", "all"],
-        help="Convert only successful episodes by default.",
-    )
-    parser.add_argument(
-        "--include_invalid",
-        action="store_true",
-        help="Also convert episodes marked invalid. By default invalid/empty episodes are skipped.",
-    )
-    parser.add_argument(
-        "--skip_first_frames",
-        type=int,
-        default=5,
-        help="Frames skipped at the start of each episode, matching LeIsaac's conversion practice.",
-    )
-    parser.add_argument(
-        "--action_key",
-        default="action",
-        help="HDF5 dataset path used as LeRobot action. Examples: action, actions, observation/joint_pos_target.",
-    )
-    parser.add_argument(
-        "--image_format",
-        default="image",
-        choices=["video", "image"],
-        help="Store LeRobot image observations as videos or individual image files.",
-    )
-    parser.add_argument("--image_writer_threads", type=int, default=4, help="LeRobot image writer threads.")
-    parser.add_argument("--overwrite", action="store_true", help="Remove an existing --output_dir before conversion.")
-    parser.add_argument(
-        "--dry_run",
-        action="store_true",
-        help="Only inspect HDF5 schema and print the LeRobot features; do not import or write LeRobotDataset.",
-    )
+    parser.add_argument("--episodes", default="successful", choices=["successful", "all"], help="默认只转换成功的 episode。")
+    parser.add_argument("--include_invalid", action="store_true", help="包含标记为 invalid 的 episode。")
+    parser.add_argument("--skip_first_frames", type=int, default=5, help="每个 episode 开头跳过的帧数。")
+    parser.add_argument("--action_key", default="action", help="作为 LeRobot action 的 HDF5 数据集路径。")
+    parser.add_argument("--image_format", default="image", choices=["video", "image"], help="图像保存格式。")
+    parser.add_argument("--image_writer_threads", type=int, default=4, help="图像写入线程数。")
+    parser.add_argument("--overwrite", action="store_true", help="覆盖已存在的 --output_dir。")
+    parser.add_argument("--dry_run", action="store_true", help="仅检查 HDF5 结构并打印 features，不执行转换。")
+
     args = parser.parse_args()
     args.input = args.input.expanduser().resolve()
     if args.output_dir is not None:
         args.output_dir = args.output_dir.expanduser().resolve()
-    if args.fps is not None and args.fps <= 0:
-        parser.error("--fps must be positive.")
-    if args.skip_first_frames < 0:
-        parser.error("--skip_first_frames cannot be negative.")
     return args
 
 
-def read_json_attr(attrs: h5py.AttributeManager, key: str, default: Any) -> Any:
-    if key not in attrs:
-        return default
-    value = attrs[key]
-    if isinstance(value, bytes):
-        value = value.decode("utf-8")
-    try:
-        return json.loads(value)
-    except TypeError:
-        return default
-    except json.JSONDecodeError:
-        return default
-
-
-def read_string_dataset(group: h5py.Group, key: str) -> list[str] | None:
-    if key not in group:
-        return None
-    dataset = group[key]
-    values = dataset.asstr()[:]
-    return [str(value) for value in values.tolist()]
+def read_metadata_list(h5_file: h5py.File, key: str) -> list[str]:
+    metadata = h5_file.get("metadata")
+    if metadata is None:
+        return []
+    if key in metadata:
+        return [str(v) for v in metadata[key].asstr()[:].tolist()]
+    if key in metadata.attrs:
+        raw = metadata.attrs[key]
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        return [str(v) for v in json.loads(raw)]
+    return []
 
 
 def episode_sort_key(name: str) -> int:
-    if name.startswith("demo_"):
-        return int(name.rsplit("_", 1)[-1])
-    return int(name)
-
-
-def get_episode_groups(h5_file: h5py.File) -> list[tuple[str, h5py.Group]]:
-    if "data" in h5_file:
-        root = h5_file["data"]
-    elif "episodes" in h5_file:
-        root = h5_file["episodes"]
-    else:
-        raise ValueError("Input HDF5 has neither /data nor /episodes group.")
-    names = sorted(root.keys(), key=episode_sort_key)
-    return [(name, root[name]) for name in names]
-
-
-def get_nested_dataset(group: h5py.Group, path: str) -> h5py.Dataset:
-    current: h5py.Group | h5py.Dataset = group
-    for part in path.split("/"):
-        current = current[part]
-    if not isinstance(current, h5py.Dataset):
-        raise TypeError(f"HDF5 path is not a dataset: {path}")
-    return current
+    return int(name.rsplit("_", 1)[-1]) if name.startswith("demo_") else int(name)
 
 
 def selected_episode_groups(h5_file: h5py.File, args: argparse.Namespace) -> list[tuple[str, h5py.Group]]:
+    root = h5_file["data"] if "data" in h5_file else h5_file["episodes"]
     selected: list[tuple[str, h5py.Group]] = []
-    for name, group in get_episode_groups(h5_file):
+    for name in sorted(root.keys(), key=episode_sort_key):
+        group = root[name]
         if args.episodes == "successful" and not bool(group.attrs.get("success", False)):
             continue
         if not args.include_invalid and not bool(group.attrs.get("valid", True)):
@@ -159,40 +84,13 @@ def selected_episode_groups(h5_file: h5py.File, args: argparse.Namespace) -> lis
 def read_camera_keys(h5_file: h5py.File, args: argparse.Namespace, first_episode: h5py.Group) -> list[str]:
     if args.camera_keys:
         return [key.strip() for key in args.camera_keys.split(",") if key.strip()]
-    metadata = h5_file.get("metadata")
-    if metadata is not None:
-        training_keys = read_string_dataset(metadata, "training_camera_keys")
-        if training_keys:
-            return training_keys
-        training_keys = read_json_attr(metadata.attrs, "training_camera_keys", None)
-        if training_keys:
-            return [str(key) for key in training_keys]
-        keys = read_string_dataset(metadata, "camera_keys")
-        if keys:
-            policy_keys = [key for key in keys if key in ("front", "wrist")]
-            return policy_keys or keys
-        keys = read_json_attr(metadata.attrs, "camera_keys", None)
-        if keys:
-            normalized_keys = [str(key) for key in keys]
-            policy_keys = [key for key in normalized_keys if key in ("front", "wrist")]
-            return policy_keys or normalized_keys
-    if "observation" not in first_episode or "images" not in first_episode["observation"]:
-        return []
-    keys = sorted(first_episode["observation/images"].keys())
+    if training_keys := read_metadata_list(h5_file, "training_camera_keys"):
+        return training_keys
+    keys = read_metadata_list(h5_file, "camera_keys") or (
+        sorted(first_episode["observation/images"].keys()) if "observation/images" in first_episode else []
+    )
     policy_keys = [key for key in keys if key in ("front", "wrist")]
     return policy_keys or keys
-
-
-def read_joint_names(h5_file: h5py.File, state_dim: int) -> list[str]:
-    metadata = h5_file.get("metadata")
-    if metadata is not None:
-        names = read_string_dataset(metadata, "joint_names")
-        if names:
-            return names
-        names = read_json_attr(metadata.attrs, "joint_names", None)
-        if names:
-            return [str(name) for name in names]
-    return [f"joint_{index}.pos" for index in range(state_dim)]
 
 
 def build_features(
@@ -203,25 +101,14 @@ def build_features(
     joint_names: list[str],
     use_videos: bool,
 ) -> dict[str, dict[str, Any]]:
-    state_shape = tuple(state_sample.astype(np.float32, copy=False).shape)
-    action_shape = tuple(action_sample.astype(np.float32, copy=False).shape)
+    state_shape = tuple(state_sample.shape)
+    action_shape = tuple(action_sample.shape)
     state_names = joint_names if len(joint_names) == state_shape[0] else [f"state_{i}" for i in range(state_shape[0])]
-    action_names = (
-        joint_names
-        if len(joint_names) == action_shape[0]
-        else [f"action_{index}" for index in range(action_shape[0])]
-    )
+    action_names = joint_names if len(joint_names) == action_shape[0] else [f"action_{i}" for i in range(action_shape[0])]
+
     features: dict[str, dict[str, Any]] = {
-        "observation.state": {
-            "dtype": "float32",
-            "shape": state_shape,
-            "names": state_names,
-        },
-        "action": {
-            "dtype": "float32",
-            "shape": action_shape,
-            "names": action_names,
-        },
+        "observation.state": {"dtype": "float32", "shape": state_shape, "names": state_names},
+        "action": {"dtype": "float32", "shape": action_shape, "names": action_names},
     }
     for camera_key, image in camera_samples.items():
         features[f"observation.images.{camera_key}"] = {
@@ -233,33 +120,25 @@ def build_features(
 
 
 def inspect_hdf5(args: argparse.Namespace) -> dict[str, Any]:
-    if not args.input.is_file():
-        raise FileNotFoundError(f"Input HDF5 file does not exist: {args.input}")
-
     with h5py.File(args.input, "r") as h5_file:
         groups = selected_episode_groups(h5_file, args)
         if not groups:
-            raise ValueError("No episodes selected for conversion.")
+            raise ValueError("没有符合条件的 episode 可供转换。")
+
         first_name, first_episode = groups[0]
-        sample_index = args.skip_first_frames
-        action_dataset = get_nested_dataset(first_episode, args.action_key)
-        state_sample = np.asarray(first_episode["observation/state"][sample_index], dtype=np.float32)
-        action_sample = np.asarray(action_dataset[sample_index], dtype=np.float32)
+        idx = args.skip_first_frames
+        state_sample = np.asarray(first_episode["observation/state"][idx], dtype=np.float32)
+        action_sample = np.asarray(first_episode[args.action_key][idx], dtype=np.float32)
         camera_keys = read_camera_keys(h5_file, args, first_episode)
-        missing_camera_keys = [
-            key for key in camera_keys if f"observation/images/{key}" not in first_episode
-        ]
-        if missing_camera_keys:
-            raise KeyError(f"Selected camera stream is missing from HDF5: {missing_camera_keys}")
         camera_samples = {
-            key: np.asarray(first_episode[f"observation/images/{key}"][sample_index])
-            for key in camera_keys
+            key: np.asarray(first_episode[f"observation/images/{key}"][idx]) for key in camera_keys
         }
-        joint_names = read_joint_names(h5_file, state_sample.shape[0])
-        metadata = h5_file.get("metadata")
-        metadata_attrs = metadata.attrs if metadata is not None else {}
-        fps = args.fps or int(metadata_attrs.get("fps", 30))
-        robot_type = args.robot_type or str(metadata_attrs.get("robot_type", "so101_follower"))
+        joint_names = read_metadata_list(h5_file, "joint_names")
+
+        meta_attrs = h5_file["metadata"].attrs if "metadata" in h5_file else {}
+        fps = args.fps or int(meta_attrs.get("fps", 30))
+        robot_type = args.robot_type or str(meta_attrs.get("robot_type", "so101_follower"))
+
         features = build_features(
             state_sample=state_sample,
             action_sample=action_sample,
@@ -295,22 +174,12 @@ def inspect_hdf5(args: argparse.Namespace) -> dict[str, Any]:
         }
 
 
-def load_lerobot_dataset_class():
-    try:
-        from lerobot.datasets.lerobot_dataset import LeRobotDataset
-    except ImportError as exc:
-        raise RuntimeError(
-            "LeRobot is not importable. Run this script in the LeRobot environment, for example "
-            "`conda activate lerobot05`, or install LeRobot 0.5.x first."
-        ) from exc
-    return LeRobotDataset
-
-
 def convert(args: argparse.Namespace, info: dict[str, Any]) -> dict[str, Any]:
-    LeRobotDataset = load_lerobot_dataset_class()
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
     if args.output_dir is not None and args.output_dir.exists():
         if not args.overwrite:
-            raise FileExistsError(f"LeRobot output_dir already exists: {args.output_dir}. Use --overwrite.")
+            raise FileExistsError(f"输出目录已存在：{args.output_dir}（如需覆盖请加 --overwrite）。")
         shutil.rmtree(args.output_dir)
 
     dataset = LeRobotDataset.create(
@@ -327,31 +196,24 @@ def convert(args: argparse.Namespace, info: dict[str, Any]) -> dict[str, Any]:
     converted_frames = 0
     try:
         with h5py.File(args.input, "r") as h5_file:
-            groups = selected_episode_groups(h5_file, args)
-            for name, group in groups:
+            for name, group in selected_episode_groups(h5_file, args):
                 num_samples = int(group.attrs.get("num_samples", group["action"].shape[0]))
-                action_dataset = get_nested_dataset(group, args.action_key)
-                for source_index in range(args.skip_first_frames, num_samples):
+                action_dataset = group[args.action_key]
+                for i in range(args.skip_first_frames, num_samples):
                     frame = {
-                        "observation.state": np.asarray(
-                            group["observation/state"][source_index],
-                            dtype=np.float32,
-                        ),
-                        "action": np.asarray(action_dataset[source_index], dtype=np.float32),
+                        "observation.state": np.asarray(group["observation/state"][i], dtype=np.float32),
+                        "action": np.asarray(action_dataset[i], dtype=np.float32),
                         "task": args.task_description,
                     }
                     for camera_key in info["camera_keys"]:
                         frame[f"observation.images.{camera_key}"] = np.asarray(
-                            group[f"observation/images/{camera_key}"][source_index]
+                            group[f"observation/images/{camera_key}"][i]
                         )
                     dataset.add_frame(frame)
                     converted_frames += 1
                 dataset.save_episode()
                 converted_episodes += 1
-                print(
-                    f"LWH_LEROBOT_EPISODE_SAVED source={name} frames={num_samples - args.skip_first_frames}",
-                    flush=True,
-                )
+                print(f"[转换] 已保存 {name}（{num_samples - args.skip_first_frames} 帧）", flush=True)
     finally:
         dataset.finalize()
 
@@ -376,8 +238,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except Exception as exc:
-        print(f"LWH_LEROBOT_CONVERT_FAILED: {exc}", file=sys.stderr, flush=True)
-        raise
+    main()

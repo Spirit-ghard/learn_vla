@@ -12,8 +12,9 @@ artifacts/
 # 正式采集和转换的数据集通常体积很大，不纳入代码仓库。
 datasets/
 
-# 训练 checkpoint 和策略服务日志保留在本机或对象存储，不纳入 Git 历史。
-checkpoints/
+# 训练 checkpoint 权重保留在 GitHub Release / 本机，仓库内只保留说明文档。
+checkpoints/*
+!checkpoints/README.md
 logs/
 
 # 远程服务器密码仅保存在本机，不提交到 Git。

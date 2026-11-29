@@ -24,17 +24,8 @@ from isaacsim.core.utils.stage import get_current_stage
 from pxr import Sdf, Usd, UsdGeom, UsdPhysics
 
 
-default_sim_assets_root = Path(__file__).resolve().parent
-sim_assets_env = "LWH_SIM_ASSETS_ROOT"
-
-
-def resolve_assets_root() -> Path:
-    """优先使用显式资产目录；默认使用仓库内置资产，保证项目目录可搬迁。"""
-    configured = os.environ.get(sim_assets_env)
-    return Path(configured).expanduser() if configured else default_sim_assets_root
-
-
-banana_usd_path = resolve_assets_root() / "props" / "011_banana.usd"
+ASSETS_ROOT = Path(os.environ.get("LWH_SIM_ASSETS_ROOT", Path(__file__).resolve().parent)).expanduser()
+banana_usd_path = ASSETS_ROOT / "props" / "011_banana.usd"
 
 # 香蕉缩放
 banana_scale = 0.7

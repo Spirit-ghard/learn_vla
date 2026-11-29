@@ -12,18 +12,8 @@ from isaaclab.assets import ArticulationCfg
 from .so101_constants import SO101_JOINT_NAMES
 
 
-DEFAULT_SIM_ASSETS_ROOT = Path(__file__).resolve().parent
-SIM_ASSETS_ENV = "LWH_SIM_ASSETS_ROOT"
-LEGACY_ASSETS_ENV = "LEISAAC_ASSETS_ROOT"
-
-
-def _resolve_assets_root() -> Path:
-    """优先使用显式资产目录；默认使用仓库内置资产，保证项目目录可搬迁。"""
-    configured = os.environ.get(SIM_ASSETS_ENV) or os.environ.get(LEGACY_ASSETS_ENV)
-    return Path(configured).expanduser() if configured else DEFAULT_SIM_ASSETS_ROOT
-
-
-SO101_SIM_ASSET_PATH = _resolve_assets_root() / "robots" / "so101_follower.usd"
+ASSETS_ROOT = Path(os.environ.get("LWH_SIM_ASSETS_ROOT", Path(__file__).resolve().parent)).expanduser()
+SO101_SIM_ASSET_PATH = ASSETS_ROOT / "robots" / "so101_follower.usd"
 
 SO101_FOLLOWER_CFG = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(

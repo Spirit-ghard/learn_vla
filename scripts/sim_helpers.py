@@ -1,0 +1,124 @@
+"""IsaacLab 仿真脚本共用的环境配置、限速器与遥操作设备构造工具。"""
+
+from __future__ import annotations
+
+import argparse
+import time
+
+
+class RateLimiter:
+    """按固定频率限制主循环速率，等待期间按需刷新窗口渲染。"""
+
+    def __init__(self, simulation_app, hz: float) -> None:
+        self._app = simulation_app
+        self._period = 1.0 / hz
+        self._next_step = time.perf_counter()
+
+    def reset(self) -> None:
+        self._next_step = time.perf_counter()
+
+    def sleep(self, env=None, *, render_during_wait: bool = False) -> None:
+        self._next_step += self._period
+        while self._app.is_running():
+            remaining = self._next_step - time.perf_counter()
+            if remaining <= 0.0:
+                break
+            time.sleep(min(remaining, 0.005 if render_during_wait else self._period))
+            if render_during_wait and env is not None:
+                env.sim.render()
+
+        if self._next_step < time.perf_counter() - self._period:
+            self._next_step = time.perf_counter()
+
+
+def configure_sim_env_cfg(
+    env_cfg,
+    *,
+    camera_mode: str,
+    ground_mode: str = "off",
+    render_interval: int = 2,
+    quality: bool = False,
+    antialiasing_mode: str | None = None,
+    rendering_mode: str | None = None,
+    disable_timeout: bool = True,
+) -> None:
+    """按运行参数统一裁剪相机、地面、渲染间隔和超时配置。"""
+    cameras_to_remove = {
+        "front": ("wrist", "overview"),
+        "dual": ("overview",),
+        "triple": (),
+    }[camera_mode]
+    for name in cameras_to_remove:
+        delattr(env_cfg.scene, name)
+        delattr(env_cfg.observations.policy, name)
+
+    if ground_mode == "off":
+        delattr(env_cfg.scene, "ground")
+
+    env_cfg.recorders = None
+    env_cfg.sim.render_interval = render_interval
+
+    if quality:
+        env_cfg.sim.render.antialiasing_mode = "FXAA"
+        env_cfg.sim.render.rendering_mode = "quality"
+    else:
+        if antialiasing_mode is not None:
+            env_cfg.sim.render.antialiasing_mode = antialiasing_mode
+        if rendering_mode is not None:
+            env_cfg.sim.render.rendering_mode = rendering_mode
+
+    if disable_timeout:
+        env_cfg.terminations.time_out = None
+
+
+def add_teleop_args(parser: argparse.ArgumentParser) -> None:
+    """为 teleop.py 和 record_hdf5.py 添加共用的仿真与遥操作参数。"""
+    parser.add_argument("--task", default="Lwh-SO101-Table-v0", help="已注册的 Gym 任务 ID。")
+    parser.add_argument("--num_envs", type=int, default=1, help="仿真环境数量。")
+    parser.add_argument(
+        "--teleop_device",
+        default="so101leader",
+        choices=["keyboard", "so101leader"],
+        help="遥操作输入设备（so101leader 读取真实 Leader 臂，仅驱动仿真）。",
+    )
+    parser.add_argument(
+        "--camera_mode",
+        default="dual",
+        choices=["front", "dual", "triple"],
+        help="相机模式：front=单前视，dual=front+wrist，triple=额外保留 overview 观察视角。",
+    )
+    parser.add_argument("--ground_mode", default="off", choices=["off", "on"], help="是否启用大地面。")
+    parser.add_argument("--teleop_render_interval", type=int, default=2, help="每次渲染对应的物理步数。")
+    parser.add_argument("--teleop_antialiasing_mode", default=None, choices=["Off", "TAA", "FXAA", "DLSS"])
+    parser.add_argument("--teleop_rendering_mode", default=None, choices=["performance", "balanced", "quality"])
+    parser.add_argument("--quality", action="store_true", help="使用 FXAA 与 quality 渲染预设。")
+    parser.add_argument("--leader_port", default="/dev/ttyACM0", help="SO101 Leader 串口。")
+    parser.add_argument("--leader_calibration", default=None, help="SO101 Leader 标定 JSON 路径。")
+    parser.add_argument("--leader_id", default=None, help="LeRobot 缓存中的 Leader 标定 ID。")
+    parser.add_argument("--leader_start_immediately", action="store_true", help="启动后立即进入激活状态。")
+    parser.add_argument("--leader_keep_torque", action="store_true", help="连接时不关闭 Leader 电机扭矩。")
+    parser.add_argument("--leader_skip_handshake", action="store_true", help="跳过 Leader 电机 ping 自检。")
+
+
+def create_teleop_device(env, args: argparse.Namespace):
+    """根据命令行参数创建键盘或真实 SO101 Leader 遥操作设备。"""
+    from devices import SO101Keyboard, SO101LeaderArm, resolve_leader_calibration_path
+
+    if args.teleop_device == "keyboard":
+        return SO101Keyboard(env)
+
+    calibration_path = resolve_leader_calibration_path(args.leader_calibration, args.leader_id)
+    teleop = SO101LeaderArm(
+        env,
+        port=args.leader_port,
+        calibration_path=calibration_path,
+        start_immediately=args.leader_start_immediately,
+        disable_torque_on_connect=not args.leader_keep_torque,
+        handshake=not args.leader_skip_handshake,
+    )
+    print(
+        f"[Leader] 已连接：port={args.leader_port} calibration={calibration_path} "
+        f"torque_disabled={not args.leader_keep_torque}",
+        flush=True,
+    )
+    return teleop

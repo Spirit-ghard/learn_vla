@@ -2,12 +2,11 @@
 
 ## 远程服务器推理（推荐）
 
-终端一在本机运行远程服务启动器。它会读取配置中的 SSH 密码，在服务器上启动 Policy
-Server，并把服务器日志显示在当前终端：
+终端一在远程服务器上启动 Policy Server（监听回环地址，由客户端通过 SSH 隧道转发）：
 
 ```bash
-cd /home/a/lwh_code/lwh_robot_learning
-python3 scripts/start_remote_policy_server.py
+conda activate lerobot05
+python3 scripts/serve_lerobot_policy.py --host 127.0.0.1 --port 8080 --fps 30
 ```
 
 看到 `[策略服务端] 已启动` 后保持终端运行。

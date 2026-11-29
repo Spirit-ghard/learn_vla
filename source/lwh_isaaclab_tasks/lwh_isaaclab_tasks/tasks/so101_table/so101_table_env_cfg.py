@@ -20,8 +20,12 @@ from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sensors import FrameTransformerCfg, OffsetCfg, TiledCameraCfg
 from isaaclab.utils import configclass
 
-from lwh_isaaclab_tasks.assets import SO101_FOLLOWER_CFG, SO101_JOINT_NAMES
-from lwh_isaaclab_tasks.devices.so101_leader import normalized_positions_to_sim_radians
+from lwh_isaaclab_tasks.assets.so101 import SO101_FOLLOWER_CFG
+from lwh_isaaclab_tasks.assets.so101_constants import (
+    SO101_FOLLOWER_JOINT_LIMITS_DEG,
+    SO101_JOINT_NAMES,
+    SO101_LEADER_MOTOR_LIMITS,
+)
 
 from . import mdp
 
@@ -91,6 +95,18 @@ def quat_from_euler_xyz_deg(rot_xyz_deg: tuple[float, float, float]) -> tuple[fl
         sy * cp * sr + cy * sp * cr,
         sy * cp * cr - cy * sp * sr,
     )
+
+
+def normalized_positions_to_sim_radians(normalized_positions: dict[str, float]) -> list[float]:
+    """把 Leader 归一化关节位置换算为仿真关节弧度。"""
+    joint_positions = []
+    for joint_name in SO101_JOINT_NAMES:
+        motor_min, motor_max = SO101_LEADER_MOTOR_LIMITS[joint_name]
+        joint_min, joint_max = SO101_FOLLOWER_JOINT_LIMITS_DEG[joint_name]
+        normalized = min(motor_max, max(motor_min, float(normalized_positions[joint_name])))
+        joint_degree = ((normalized - motor_min) / (motor_max - motor_min)) * (joint_max - joint_min) + joint_min
+        joint_positions.append(math.radians(joint_degree))
+    return joint_positions
 
 
 def rotate_vector_by_quat(
@@ -426,12 +442,6 @@ class LwhSO101TableEnvCfg(ManagerBasedRLEnvCfg):
     terminations: LwhSO101TerminationsCfg = LwhSO101TerminationsCfg()
     recorders: RecordTerm = RecordTerm()
 
-    dynamic_reset_gripper_effort_limit: bool = False
-    robot_name: str = "so101_follower"
-    default_feature_joint_names: list[str] = MISSING
-    object_xy_randomization_m: float = 0.03
-    task_description: str = "Move the rod into the placement tray."
-
     def __post_init__(self) -> None:
         super().__post_init__()
 
@@ -453,13 +463,11 @@ class LwhSO101TableEnvCfg(ManagerBasedRLEnvCfg):
         # 机器人、桌面、可抓取物体和放置框的位置在同一个任务配置内显式定义。
         self.scene.robot.init_state.pos = (0.35, -0.55, 0.01)
         self.scene.robot.init_state.joint_pos = robot_initial_joint_pos
-        self.default_feature_joint_names = [f"{joint_name}.pos" for joint_name in SO101_JOINT_NAMES]
 
     def use_teleop_device(self, teleop_device: str) -> None:
         """按设备填充动作空间；键盘走 IK，真实 SO101 Leader 走关节位置。"""
-        if teleop_device not in ("keyboard", "so101leader"):
-            raise ValueError(f"Unsupported teleop device for this task: {teleop_device}")
-        self.task_type = teleop_device
+        # 关闭机器人本体重力，减少仿真抖动。
+        self.scene.robot.spawn.rigid_props.disable_gravity = True
         if teleop_device == "so101leader":
             self.actions.arm_action = mdp.JointPositionActionCfg(
                 asset_name="robot",
@@ -473,45 +481,32 @@ class LwhSO101TableEnvCfg(ManagerBasedRLEnvCfg):
                 scale=1.0,
                 use_default_offset=False,
             )
-            self.scene.robot.spawn.rigid_props.disable_gravity = True
-            return
-
-        self.actions.arm_action = mdp.DifferentialInverseKinematicsActionCfg(
-            asset_name="robot",
-            joint_names=["shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"],
-            body_name="gripper",
-            controller=mdp.DifferentialIKControllerCfg(
-                command_type="pose",
-                ik_method="dls",
-                use_relative_mode=True,
-            ),
-        )
-        self.actions.gripper_action = mdp.RelativeJointPositionActionCfg(
-            asset_name="robot",
-            joint_names=["shoulder_pan", "gripper"],
-            scale=1.0,
-        )
-        # 键盘 IK 模式下固定 SO101 底座并关闭机器人本体重力，减少仿真抖动。
-        self.scene.robot.spawn.rigid_props.disable_gravity = True
+        elif teleop_device == "keyboard":
+            self.actions.arm_action = mdp.DifferentialInverseKinematicsActionCfg(
+                asset_name="robot",
+                joint_names=["shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"],
+                body_name="gripper",
+                controller=mdp.DifferentialIKControllerCfg(
+                    command_type="pose",
+                    ik_method="dls",
+                    use_relative_mode=True,
+                ),
+            )
+            self.actions.gripper_action = mdp.RelativeJointPositionActionCfg(
+                asset_name="robot",
+                joint_names=["shoulder_pan", "gripper"],
+                scale=1.0,
+            )
+        else:
+            raise ValueError(f"Unsupported teleop device: {teleop_device}")
 
     def preprocess_device_action(self, action: dict[str, Any], teleop_device) -> torch.Tensor:
         """将遥操作设备动作整理成 IsaacLab action tensor。"""
-        if action.get("so101leader") is not None:
+        device = teleop_device.env.device
+        num_envs = teleop_device.env.num_envs
+        if "so101leader" in action:
             joint_state = normalized_positions_to_sim_radians(action["joint_state"])
-            return torch.as_tensor(joint_state, device=teleop_device.env.device, dtype=torch.float32).repeat(
-                teleop_device.env.num_envs,
-                1,
-            )
-        if action.get("keyboard") is None:
-            raise NotImplementedError(f"Unsupported device action: {teleop_device.device_type}")
-        joint_state = torch.as_tensor(action["joint_state"], device=teleop_device.env.device, dtype=torch.float32)
-        if joint_state.ndim == 1:
-            processed_action = torch.zeros(
-                teleop_device.env.num_envs,
-                8,
-                device=teleop_device.env.device,
-                dtype=torch.float32,
-            )
-            processed_action[:, :] = joint_state
-            return processed_action
-        return joint_state
+            return torch.as_tensor(joint_state, device=device, dtype=torch.float32).repeat(num_envs, 1)
+
+        joint_state = torch.as_tensor(action["joint_state"], device=device, dtype=torch.float32)
+        return joint_state.reshape(1, -1).repeat(num_envs, 1)

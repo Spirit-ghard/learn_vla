@@ -22,11 +22,9 @@ from __future__ import annotations
 import argparse
 import cgi
 import json
-import mimetypes
 import os
 import signal
 import struct
-import sys
 import tempfile
 import time
 from collections import OrderedDict
@@ -36,15 +34,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-try:
-    import h5py
-    import numpy as np
-except ImportError as exc:
-    h5py = None
-    np = None
-    IMPORT_ERROR = exc
-else:
-    IMPORT_ERROR = None
+import h5py
+import numpy as np
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -129,77 +120,33 @@ class HDF5Catalog:
         raise KeyError(f"Unknown file id: {file_id}")
 
 
-def read_json_attr(attrs: h5py.AttributeManager, key: str, default: Any) -> Any:
-    if key not in attrs:
-        return default
-    value = attrs[key]
-    if isinstance(value, bytes):
-        value = value.decode("utf-8")
-    try:
-        return json.loads(value)
-    except (TypeError, json.JSONDecodeError):
-        return default
-
-
-def read_string_dataset(group: h5py.Group, key: str) -> list[str] | None:
-    if key not in group:
-        return None
-    dataset = group[key]
-    values = dataset.asstr()[:]
-    return [str(value) for value in values.tolist()]
+def read_metadata_list(h5_file: h5py.File, key: str) -> list[str]:
+    metadata = h5_file.get("metadata")
+    if metadata is None:
+        return []
+    if key in metadata:
+        return [str(v) for v in metadata[key].asstr()[:].tolist()]
+    if key in metadata.attrs:
+        raw = metadata.attrs[key]
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        return [str(v) for v in json.loads(raw)]
+    return []
 
 
 def episode_sort_key(name: str) -> int:
-    if name.startswith("demo_"):
-        return int(name.rsplit("_", 1)[-1])
-    return int(name)
+    return int(name.rsplit("_", 1)[-1]) if name.startswith("demo_") else int(name)
 
 
 def episode_root(h5_file: h5py.File) -> h5py.Group:
-    if "data" in h5_file:
-        return h5_file["data"]
-    if "episodes" in h5_file:
-        return h5_file["episodes"]
-    raise ValueError("HDF5 file has neither /data nor /episodes group.")
+    return h5_file["data"] if "data" in h5_file else h5_file["episodes"]
 
 
 def list_camera_keys(h5_file: h5py.File, episode: h5py.Group | None) -> list[str]:
-    metadata = h5_file.get("metadata")
-    if metadata is not None:
-        values = read_string_dataset(metadata, "camera_keys")
-        if values:
-            return values
-        values = read_json_attr(metadata.attrs, "camera_keys", None)
-        if values:
-            return [str(value) for value in values]
+    if keys := read_metadata_list(h5_file, "camera_keys"):
+        return keys
     if episode is not None and "observation/images" in episode:
         return sorted(episode["observation/images"].keys())
-    return []
-
-
-def list_metadata_string_values(h5_file: h5py.File, key: str) -> list[str]:
-    metadata = h5_file.get("metadata")
-    if metadata is None:
-        return []
-    values = read_string_dataset(metadata, key)
-    if values:
-        return values
-    values = read_json_attr(metadata.attrs, key, None)
-    if values:
-        return [str(value) for value in values]
-    return []
-
-
-def list_joint_names(h5_file: h5py.File) -> list[str]:
-    metadata = h5_file.get("metadata")
-    if metadata is None:
-        return []
-    values = read_string_dataset(metadata, "joint_names")
-    if values:
-        return values
-    values = read_json_attr(metadata.attrs, "joint_names", None)
-    if values:
-        return [str(value) for value in values]
     return []
 
 
@@ -207,16 +154,12 @@ def dataset_shape(group: h5py.Group, path: str) -> list[int] | None:
     if path not in group:
         return None
     value = group[path]
-    if not isinstance(value, h5py.Dataset):
-        return None
-    return [int(dim) for dim in value.shape]
+    return [int(dim) for dim in value.shape] if isinstance(value, h5py.Dataset) else None
 
 
 def episode_info(name: str, group: h5py.Group) -> dict[str, Any]:
     num_samples = int(group.attrs.get("num_samples", group["action"].shape[0] if "action" in group else 0))
-    camera_keys = []
-    if "observation/images" in group:
-        camera_keys = sorted(group["observation/images"].keys())
+    camera_keys = sorted(group["observation/images"].keys()) if "observation/images" in group else []
     return {
         "id": name,
         "label": name,
@@ -238,9 +181,7 @@ def file_summary(path: Path) -> dict[str, Any]:
         root = episode_root(h5_file)
         names = sorted(root.keys(), key=episode_sort_key)
         first_episode = root[names[0]] if names else None
-        metadata = h5_file.get("metadata")
-        metadata_attrs = metadata.attrs if metadata is not None else {}
-        episodes = [episode_info(name, root[name]) for name in names]
+        metadata_attrs = h5_file["metadata"].attrs if "metadata" in h5_file else {}
         return {
             "path": str(path),
             "name": path.name,
@@ -249,10 +190,10 @@ def file_summary(path: Path) -> dict[str, Any]:
             "teleop_device": str(metadata_attrs.get("teleop_device", "")),
             "action_dim": int(metadata_attrs.get("action_dim", 0)),
             "camera_keys": list_camera_keys(h5_file, first_episode),
-            "training_camera_keys": list_metadata_string_values(h5_file, "training_camera_keys"),
-            "visualization_camera_keys": list_metadata_string_values(h5_file, "visualization_camera_keys"),
-            "joint_names": list_joint_names(h5_file),
-            "episodes": episodes,
+            "training_camera_keys": read_metadata_list(h5_file, "training_camera_keys"),
+            "visualization_camera_keys": read_metadata_list(h5_file, "visualization_camera_keys"),
+            "joint_names": read_metadata_list(h5_file, "joint_names"),
+            "episodes": [episode_info(name, root[name]) for name in names],
         }
 
 
@@ -549,8 +490,8 @@ def file_quality(path: Path) -> dict[str, Any]:
             "fps": int(metadata_attrs.get("fps", 30)),
             "teleop_device": str(metadata_attrs.get("teleop_device", "")),
             "camera_keys": file_camera_keys,
-            "training_camera_keys": list_metadata_string_values(h5_file, "training_camera_keys"),
-            "visualization_camera_keys": list_metadata_string_values(h5_file, "visualization_camera_keys"),
+            "training_camera_keys": read_metadata_list(h5_file, "training_camera_keys"),
+            "visualization_camera_keys": read_metadata_list(h5_file, "visualization_camera_keys"),
             "overview_recorded": "overview" in file_camera_keys,
             "episodes": episodes,
         }
@@ -732,34 +673,25 @@ class ViewerHandler(BaseHTTPRequestHandler):
                 self.send_response(HTTPStatus.NO_CONTENT)
                 self.end_headers()
             else:
-                content_type = mimetypes.guess_type(path)[0] or "text/plain"
-                self.send_error(HTTPStatus.NOT_FOUND, f"Not found: {path} ({content_type})")
+                self.send_error(HTTPStatus.NOT_FOUND, f"Not found: {path}")
         except (BrokenPipeError, ConnectionResetError):
             return
         except Exception as exc:
-            try:
-                self.send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
-            except (BrokenPipeError, ConnectionResetError):
-                return
+            self.send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def do_DELETE(self) -> None:  # noqa: N802
         """删除网页当前选中的 HDF5 episode。"""
-        parsed = urlparse(self.path)
-        path = unquote(parsed.path)
+        path = unquote(urlparse(self.path).path)
         parts = path.strip("/").split("/")
         try:
             if len(parts) != 5 or parts[0] != "api" or parts[1] != "files" or parts[3] != "episodes":
                 self.send_error(HTTPStatus.NOT_FOUND, f"Not found: {path}")
                 return
-            result = delete_episode(self.catalog.resolve(parts[2]), parts[4])
-            self.send_json(result)
+            self.send_json(delete_episode(self.catalog.resolve(parts[2]), parts[4]))
         except (BrokenPipeError, ConnectionResetError):
             return
         except Exception as exc:
-            try:
-                self.send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
-            except (BrokenPipeError, ConnectionResetError):
-                return
+            self.send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
@@ -776,22 +708,15 @@ class ViewerHandler(BaseHTTPRequestHandler):
                     "CONTENT_LENGTH": self.headers.get("Content-Length", "0"),
                 },
             )
-            if "file" not in form:
-                raise ValueError("Upload form must include a 'file' field.")
             item = form["file"]
             if isinstance(item, list):
                 item = item[0]
-            filename = item.filename or "upload.hdf5"
-            payload = item.file.read()
-            file_info = self.catalog.add_upload(filename, payload)
+            file_info = self.catalog.add_upload(item.filename or "upload.hdf5", item.file.read())
             self.send_json({"file": file_info, "files": self.catalog.files()})
         except (BrokenPipeError, ConnectionResetError):
             return
         except Exception as exc:
-            try:
-                self.send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
-            except (BrokenPipeError, ConnectionResetError):
-                return
+            self.send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def log_message(self, fmt: str, *args: Any) -> None:
         if "/frame?" in self.path or "/sample?" in self.path:
@@ -2411,17 +2336,12 @@ INDEX_HTML = r"""<!doctype html>
 
 
 def main() -> None:
-    if IMPORT_ERROR is not None:
-        raise RuntimeError(
-            "Missing dependency for HDF5 viewer. Install h5py and numpy in the Python environment."
-        ) from IMPORT_ERROR
     args = parse_args()
     catalog = HDF5Catalog(args.data_dir, args.file)
     ViewerHandler.catalog = catalog
     server = create_server(args.host, args.port, ViewerHandler)
     actual_host, actual_port = server.server_address
-    url = f"http://{actual_host}:{actual_port}"
-    print(f"网页已启动 url={url}", flush=True)
+    print(f"网页已启动 url=http://{actual_host}:{actual_port}", flush=True)
     print("Press Ctrl+C to stop the viewer.", flush=True)
     try:
         server.serve_forever()
@@ -2432,8 +2352,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except RuntimeError as exc:
-        print(str(exc), file=sys.stderr, flush=True)
-        raise SystemExit(1) from exc
+    main()
