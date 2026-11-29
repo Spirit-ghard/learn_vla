@@ -7,6 +7,7 @@ import argparse
 import json
 import signal
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -494,7 +495,12 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    exit_code = 0
     try:
         main()
+    except BaseException:
+        exit_code = 1
+        print(traceback.format_exc(), flush=True)
     finally:
         simulation_app.close()
+    raise SystemExit(exit_code)

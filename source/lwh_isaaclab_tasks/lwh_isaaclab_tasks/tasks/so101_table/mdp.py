@@ -4,12 +4,23 @@ from __future__ import annotations
 
 import torch
 
+import isaaclab.envs.mdp as isaaclab_mdp
 import isaaclab.utils.math as math_utils
 from isaaclab.assets import Articulation
 from isaaclab.envs import ManagerBasedEnv, ManagerBasedRLEnv
 from isaaclab.envs.mdp import *  # noqa: F403
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.sensors import FrameTransformer
+
+
+def reset_scene_to_default(env: ManagerBasedEnv, env_ids: torch.Tensor) -> None:
+    """重置场景到默认状态，并同步恢复关节位置目标（兼容 IsaacLab 0.41）。"""
+    isaaclab_mdp.reset_scene_to_default(env, env_ids)
+    for articulation in env.scene.articulations.values():
+        articulation.set_joint_position_target(
+            articulation.data.default_joint_pos[env_ids].clone(),
+            env_ids=env_ids,
+        )
 
 
 def ee_frame_state(

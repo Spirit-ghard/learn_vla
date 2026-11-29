@@ -369,7 +369,7 @@ class LwhSO101ActionsCfg:
 class LwhSO101EventCfg:
     """默认 reset 行为：恢复场景并随机化可抓取物体位置。"""
 
-    reset_all = EventTerm(func=mdp.reset_scene_to_default, mode="reset", params={"reset_joint_targets": True})
+    reset_all = EventTerm(func=mdp.reset_scene_to_default, mode="reset")
     randomize_object_xy = EventTerm(
         func=mdp.reset_root_state_uniform,
         mode="reset",

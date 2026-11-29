@@ -12,6 +12,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import traceback
 import weakref
 from pathlib import Path
 from typing import Any
@@ -204,21 +205,37 @@ class ManagedSshTunnel:
             if password_path is not None:
                 Path(password_path).unlink(missing_ok=True)
 
+    def _child_pids(self) -> list[int]:
+        if self.process is None:
+            return []
+        pids: list[int] = []
+        for child_file in Path(f"/proc/{self.process.pid}/task").glob("*/children"):
+            try:
+                pids.extend(int(token) for token in child_file.read_text().split())
+            except OSError:
+                continue
+        return pids
+
     def stop(self) -> None:
-        if self.process is None or self.process.poll() is not None:
+        if self.process is None:
             return
-        if self.process_group:
-            os.killpg(self.process.pid, signal.SIGTERM)
-        else:
-            self.process.terminate()
+        child_pids = self._child_pids()
+        # sshpass 会把 ssh 放入独立 session，需要同时回收其子进程以释放本地转发端口。
+        for pid in [*child_pids, self.process.pid]:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
         try:
             self.process.wait(timeout=3.0)
         except subprocess.TimeoutExpired:
-            if self.process_group:
-                os.killpg(self.process.pid, signal.SIGKILL)
-            else:
-                self.process.kill()
+            for pid in [*self._child_pids(), *child_pids, self.process.pid]:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
             self.process.wait(timeout=1.0)
+        self.process = None
         print("[远程连接] SSH 隧道已关闭", flush=True)
 
 
@@ -499,7 +516,12 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    exit_code = 0
     try:
         main()
+    except BaseException:
+        exit_code = 1
+        print(traceback.format_exc(), flush=True)
     finally:
         simulation_app.close()
+    raise SystemExit(exit_code)
