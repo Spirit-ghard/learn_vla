@@ -50,7 +50,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="在 IsaacLab 中运行 LeRobot 异步策略推理。")
     parser.add_argument("--remote_config", default=str(remote_config_path), help="远程 SSH 与策略服务配置文件。")
     parser.add_argument("--local_policy_server", action="store_true", help="忽略远程配置，直接连接 --server_address。")
-    parser.add_argument("--task", default="Lwh-SO101-Table-v0", help="已注册的 Gym 任务 ID。")
+    parser.add_argument("--task", default="table", help="场景短 ID（table / fruits）或完整 Gym 任务名。")
     parser.add_argument("--num_envs", type=int, default=1, help="并行仿真环境数量。")
     parser.add_argument("--server_address", default="127.0.0.1:8080", help="LeRobot 异步 gRPC 服务地址（HOST:PORT）。")
     parser.add_argument("--ssh_host", default=remote_config.get("host") if remote_enabled else None, help="SSH 服务器地址。")
@@ -92,6 +92,9 @@ def parse_args() -> argparse.Namespace:
     AppLauncher.add_app_launcher_args(parser)
 
     args = parser.parse_args()
+    from sim_helpers import resolve_task_name
+
+    args.task = resolve_task_name(args.task)
     args.ssh_password = remote_config.get("password") if remote_enabled else None
     if args.local_policy_server:
         args.ssh_host = None

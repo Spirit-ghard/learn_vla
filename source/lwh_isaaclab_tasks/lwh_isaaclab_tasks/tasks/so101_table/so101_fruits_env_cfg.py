@@ -1,0 +1,504 @@
+"""Manager-based configuration for the LWH SO101 multi-object table task."""
+
+from __future__ import annotations
+
+from dataclasses import MISSING
+import math
+from typing import Any
+
+import isaaclab.sim as sim_utils
+import torch
+from isaaclab.assets import ArticulationCfg, AssetBaseCfg, RigidObjectCfg
+from isaaclab.envs import ManagerBasedRLEnvCfg
+from isaaclab.envs.mdp.recorders.recorders_cfg import ActionStateRecorderManagerCfg as RecordTerm
+from isaaclab.managers import EventTermCfg as EventTerm
+from isaaclab.managers import ObservationGroupCfg as ObsGroup
+from isaaclab.managers import ObservationTermCfg as ObsTerm
+from isaaclab.managers import SceneEntityCfg
+from isaaclab.managers import TerminationTermCfg as DoneTerm
+from isaaclab.scene import InteractiveSceneCfg
+from isaaclab.sensors import FrameTransformerCfg, OffsetCfg, TiledCameraCfg
+from isaaclab.utils import configclass
+
+from lwh_isaaclab_tasks.assets.props import (
+    make_rigid_mesh_spawner,
+    make_static_container_spawner,
+    prop_usd_path,
+)
+from lwh_isaaclab_tasks.assets.so101 import SO101_FOLLOWER_CFG
+from lwh_isaaclab_tasks.assets.so101_constants import (
+    SO101_FOLLOWER_JOINT_LIMITS_DEG,
+    SO101_JOINT_NAMES,
+    SO101_LEADER_MOTOR_LIMITS,
+)
+
+from . import mdp
+
+# wrist 相机位姿（以 gripper 为 parent，已对齐真机腕部视角）
+wrist_camera_pos = (-0.01191, 0.0662, -0.02179)
+wrist_camera_rot_xyz_deg = (-46.181, -9.993, -4.197)
+
+# front 相机位姿（手外眼，以 base 为 parent）
+front_camera_pos = (0.0, -0.21717, 0.68679)
+front_camera_rot_xyz_deg = (0.0, 0.0, 0.0)
+
+# overview 相机位姿
+overview_camera_pos = (0.13108, -0.89468, 0.64109)
+overview_camera_rot_xyz_deg = (44.18174, 0.0, -12.69987)
+
+camera_width = 640
+camera_height = 480
+camera_update_period = 1 / 30.0
+
+robot_initial_joint_pos = {joint: 0.0 for joint in SO101_JOINT_NAMES}
+
+# 桌面上表面高度
+table_top_z = 0.04
+
+# 4 个抓取物体（均位于机器人左侧可达区，完全避开机械臂中轴线遮挡）
+GRASP_OBJECT_NAMES = ("banana", "strawberry", "orange", "blue_cube")
+banana_init_pos = (0.16, -0.28, table_top_z + 0.002)
+strawberry_init_pos = (0.14, -0.41, table_top_z + 0.002)
+orange_init_pos = (0.24, -0.43, table_top_z + 0.002)
+blue_cube_size = 0.032
+blue_cube_init_pos = (0.25, -0.34, table_top_z + blue_cube_size * 0.5 + 0.002)
+
+# 2 个颜色与造型区别明显的放置容器（白色浅盘 + 红色矮碗，位于右侧可达区）
+CONTAINER_CENTERS_XY = {
+    "plate": (0.53, -0.40),
+    "bowl": (0.49, -0.27),
+}
+
+
+def quat_from_euler_xyz_deg(rot_xyz_deg: tuple[float, float, float]) -> tuple[float, float, float, float]:
+    """把 UI 里的 XYZ 欧拉角转换为四元数 (w, x, y, z)。"""
+    roll, pitch, yaw = (math.radians(value) for value in rot_xyz_deg)
+    cr, sr = math.cos(roll * 0.5), math.sin(roll * 0.5)
+    cp, sp = math.cos(pitch * 0.5), math.sin(pitch * 0.5)
+    cy, sy = math.cos(yaw * 0.5), math.sin(yaw * 0.5)
+    return (
+        cy * cp * cr + sy * sp * sr,
+        cy * cp * sr - sy * sp * cr,
+        sy * cp * sr + cy * sp * cr,
+        sy * cp * cr - cy * sp * sr,
+    )
+
+
+def normalized_positions_to_sim_radians(normalized_positions: dict[str, float]) -> list[float]:
+    """把 Leader 归一化关节位置换算为仿真关节弧度。"""
+    joint_positions = []
+    for joint_name in SO101_JOINT_NAMES:
+        motor_min, motor_max = SO101_LEADER_MOTOR_LIMITS[joint_name]
+        joint_min, joint_max = SO101_FOLLOWER_JOINT_LIMITS_DEG[joint_name]
+        normalized = min(motor_max, max(motor_min, float(normalized_positions[joint_name])))
+        joint_degree = ((normalized - motor_min) / (motor_max - motor_min)) * (joint_max - joint_min) + joint_min
+        joint_positions.append(math.radians(joint_degree))
+    return joint_positions
+
+
+def rotate_vector_by_quat(
+    quat: tuple[float, float, float, float],
+    vector: tuple[float, float, float],
+) -> tuple[float, float, float]:
+    """用四元数旋转向量。"""
+    w, x, y, z = quat
+    q_vec = (x, y, z)
+
+    def cross(a: tuple[float, float, float], b: tuple[float, float, float]) -> tuple[float, float, float]:
+        return (
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        )
+
+    t = tuple(2.0 * value for value in cross(q_vec, vector))
+    second_cross = cross(q_vec, t)
+    return tuple(vector[i] + w * t[i] + second_cross[i] for i in range(3))
+
+
+def camera_target_from_euler_xyz_deg(
+    pos: tuple[float, float, float],
+    rot_xyz_deg: tuple[float, float, float],
+    distance: float = 1.0,
+) -> tuple[float, float, float]:
+    """根据 UI 相机姿态计算主窗口注视点。"""
+    forward = rotate_vector_by_quat(quat_from_euler_xyz_deg(rot_xyz_deg), (0.0, 0.0, -1.0))
+    return tuple(pos[i] + distance * forward[i] for i in range(3))
+
+
+@configclass
+class LwhSO101FruitsSceneCfg(InteractiveSceneCfg):
+    """SO101、桌面、4 个多语义抓取物体、2 个容器（白盘 + 红碗）、灯光和相机的场景配置。"""
+
+    robot: ArticulationCfg = SO101_FOLLOWER_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
+
+    ee_frame: FrameTransformerCfg = FrameTransformerCfg(
+        prim_path="{ENV_REGEX_NS}/Robot/base",
+        debug_vis=False,
+        target_frames=[
+            FrameTransformerCfg.FrameCfg(prim_path="{ENV_REGEX_NS}/Robot/gripper", name="gripper"),
+            FrameTransformerCfg.FrameCfg(
+                prim_path="{ENV_REGEX_NS}/Robot/jaw",
+                name="jaw",
+                offset=OffsetCfg(pos=(-0.021, -0.070, 0.02)),
+            ),
+        ],
+    )
+
+    wrist: TiledCameraCfg = TiledCameraCfg(
+        prim_path="{ENV_REGEX_NS}/Robot/gripper/wrist_camera",
+        offset=TiledCameraCfg.OffsetCfg(
+            pos=wrist_camera_pos,
+            rot=quat_from_euler_xyz_deg(wrist_camera_rot_xyz_deg),
+            convention="opengl",
+        ),
+        data_types=["rgb"],
+        spawn=sim_utils.PinholeCameraCfg(
+            focal_length=36.5,
+            focus_distance=400.0,
+            horizontal_aperture=36.83,
+            clipping_range=(0.01, 50.0),
+            lock_camera=True,
+        ),
+        width=camera_width,
+        height=camera_height,
+        update_period=camera_update_period,
+    )
+
+    front: TiledCameraCfg = TiledCameraCfg(
+        prim_path="{ENV_REGEX_NS}/Robot/base/front_camera",
+        offset=TiledCameraCfg.OffsetCfg(
+            pos=front_camera_pos,
+            rot=quat_from_euler_xyz_deg(front_camera_rot_xyz_deg),
+            convention="opengl",
+        ),
+        data_types=["rgb"],
+        spawn=sim_utils.PinholeCameraCfg(
+            focal_length=28.7,
+            focus_distance=400.0,
+            horizontal_aperture=38.11,
+            clipping_range=(0.01, 50.0),
+            lock_camera=True,
+        ),
+        width=camera_width,
+        height=camera_height,
+        update_period=camera_update_period,
+    )
+
+    overview: TiledCameraCfg = TiledCameraCfg(
+        prim_path="{ENV_REGEX_NS}/overview_camera",
+        offset=TiledCameraCfg.OffsetCfg(
+            pos=overview_camera_pos,
+            rot=quat_from_euler_xyz_deg(overview_camera_rot_xyz_deg),
+            convention="opengl",
+        ),
+        data_types=["rgb"],
+        spawn=sim_utils.PinholeCameraCfg(
+            focal_length=24.0,
+            focus_distance=400.0,
+            horizontal_aperture=38.11,
+            clipping_range=(0.01, 50.0),
+            lock_camera=True,
+        ),
+        width=camera_width,
+        height=camera_height,
+        update_period=camera_update_period,
+    )
+
+    ground = AssetBaseCfg(
+        prim_path="/World/GroundPlane",
+        spawn=sim_utils.GroundPlaneCfg(
+            size=(20.0, 20.0),
+            color=(0.16, 0.18, 0.20),
+        ),
+    )
+
+    table = AssetBaseCfg(
+        prim_path="{ENV_REGEX_NS}/Table",
+        init_state=AssetBaseCfg.InitialStateCfg(pos=(0.35, -0.34, 0.02), rot=(1.0, 0.0, 0.0, 0.0)),
+        spawn=sim_utils.CuboidCfg(
+            size=(0.66, 0.50, 0.04),
+            collision_props=sim_utils.CollisionPropertiesCfg(collision_enabled=True),
+            physics_material=sim_utils.RigidBodyMaterialCfg(static_friction=0.9, dynamic_friction=0.7),
+            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.46, 0.42, 0.36), roughness=0.75),
+        ),
+    )
+
+    # 1. 香蕉（黄长条弧形，缩放到约 12.8 cm 适配 SO101 夹爪）
+    banana: RigidObjectCfg = RigidObjectCfg(
+        prim_path="{ENV_REGEX_NS}/Banana",
+        init_state=RigidObjectCfg.InitialStateCfg(pos=banana_init_pos, rot=(1.0, 0.0, 0.0, 0.0)),
+        spawn=sim_utils.UsdFileCfg(
+            usd_path=prop_usd_path("banana"),
+            scale=(0.60, 0.60, 0.60),
+            func=make_rigid_mesh_spawner(mass=0.045),
+        ),
+    )
+
+    # 2. 草莓（红锥形，约 4.5 cm）
+    strawberry: RigidObjectCfg = RigidObjectCfg(
+        prim_path="{ENV_REGEX_NS}/Strawberry",
+        init_state=RigidObjectCfg.InitialStateCfg(pos=strawberry_init_pos, rot=(1.0, 0.0, 0.0, 0.0)),
+        spawn=sim_utils.UsdFileCfg(
+            usd_path=prop_usd_path("strawberry"),
+            scale=(1.0, 1.0, 1.0),
+            func=make_rigid_mesh_spawner(mass=0.03),
+        ),
+    )
+
+    # 3. 橘子（橙圆球，约 4.8 cm）
+    orange: RigidObjectCfg = RigidObjectCfg(
+        prim_path="{ENV_REGEX_NS}/Orange",
+        init_state=RigidObjectCfg.InitialStateCfg(pos=orange_init_pos, rot=(1.0, 0.0, 0.0, 0.0)),
+        spawn=sim_utils.UsdFileCfg(
+            usd_path=prop_usd_path("orange"),
+            scale=(0.88, 0.88, 0.88),
+            func=make_rigid_mesh_spawner(mass=0.045),
+        ),
+    )
+
+    # 4. 蓝色方块（亮蓝纯色 3.2 cm 立方体，与黄/红/橙水果完全不撞色）
+    blue_cube: RigidObjectCfg = RigidObjectCfg(
+        prim_path="{ENV_REGEX_NS}/BlueCube",
+        init_state=RigidObjectCfg.InitialStateCfg(pos=blue_cube_init_pos, rot=(1.0, 0.0, 0.0, 0.0)),
+        spawn=sim_utils.CuboidCfg(
+            size=(blue_cube_size, blue_cube_size, blue_cube_size),
+            rigid_props=sim_utils.RigidBodyPropertiesCfg(
+                solver_position_iteration_count=16,
+                solver_velocity_iteration_count=1,
+                max_linear_velocity=1000.0,
+                max_angular_velocity=1000.0,
+                max_depenetration_velocity=3.0,
+                disable_gravity=False,
+            ),
+            mass_props=sim_utils.MassPropertiesCfg(mass=0.035),
+            collision_props=sim_utils.CollisionPropertiesCfg(collision_enabled=True),
+            physics_material=sim_utils.RigidBodyMaterialCfg(static_friction=1.0, dynamic_friction=0.8),
+            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.10, 0.42, 0.90), roughness=0.65),
+        ),
+    )
+
+    # 容器 1：白色浅盘（直径约 13.0 cm，高约 2.4 cm）
+    plate = AssetBaseCfg(
+        prim_path="{ENV_REGEX_NS}/Plate",
+        init_state=AssetBaseCfg.InitialStateCfg(
+            pos=(CONTAINER_CENTERS_XY["plate"][0], CONTAINER_CENTERS_XY["plate"][1], table_top_z),
+            rot=(1.0, 0.0, 0.0, 0.0),
+        ),
+        spawn=sim_utils.UsdFileCfg(
+            usd_path=prop_usd_path("plate"),
+            scale=(0.64, 0.64, 0.64),
+            func=make_static_container_spawner(),
+        ),
+    )
+
+    # 容器 2：红色矮碗（直径约 12.6 cm，高约 4.3 cm）
+    bowl = AssetBaseCfg(
+        prim_path="{ENV_REGEX_NS}/Bowl",
+        init_state=AssetBaseCfg.InitialStateCfg(
+            pos=(CONTAINER_CENTERS_XY["bowl"][0], CONTAINER_CENTERS_XY["bowl"][1], table_top_z),
+            rot=(1.0, 0.0, 0.0, 0.0),
+        ),
+        spawn=sim_utils.UsdFileCfg(
+            usd_path=prop_usd_path("bowl"),
+            scale=(0.78, 0.78, 0.78),
+            func=make_static_container_spawner(),
+        ),
+    )
+
+    light = AssetBaseCfg(
+        prim_path="{ENV_REGEX_NS}/Light",
+        spawn=sim_utils.DomeLightCfg(color=(0.78, 0.78, 0.78), intensity=1000.0),
+    )
+
+
+@configclass
+class LwhSO101ActionsCfg:
+    """SO101 动作项配置，运行入口会按遥操作设备填充。"""
+
+    arm_action: mdp.ActionTermCfg = MISSING
+    gripper_action: mdp.ActionTermCfg = MISSING
+
+
+@configclass
+class LwhSO101FruitsEventCfg:
+    """默认 reset 行为：恢复场景并小幅随机化 4 个抓取物体的位置与朝向。"""
+
+    reset_all = EventTerm(func=mdp.reset_scene_to_default, mode="reset")
+    randomize_banana = EventTerm(
+        func=mdp.reset_root_state_uniform,
+        mode="reset",
+        params={
+            "pose_range": {"x": (-0.02, 0.02), "y": (-0.02, 0.02), "yaw": (-0.5, 0.5)},
+            "velocity_range": {},
+            "asset_cfg": SceneEntityCfg("banana"),
+        },
+    )
+    randomize_strawberry = EventTerm(
+        func=mdp.reset_root_state_uniform,
+        mode="reset",
+        params={
+            "pose_range": {"x": (-0.02, 0.02), "y": (-0.02, 0.02), "yaw": (-3.14, 3.14)},
+            "velocity_range": {},
+            "asset_cfg": SceneEntityCfg("strawberry"),
+        },
+    )
+    randomize_orange = EventTerm(
+        func=mdp.reset_root_state_uniform,
+        mode="reset",
+        params={
+            "pose_range": {"x": (-0.02, 0.02), "y": (-0.02, 0.02), "yaw": (-3.14, 3.14)},
+            "velocity_range": {},
+            "asset_cfg": SceneEntityCfg("orange"),
+        },
+    )
+    randomize_blue_cube = EventTerm(
+        func=mdp.reset_root_state_uniform,
+        mode="reset",
+        params={
+            "pose_range": {"x": (-0.02, 0.02), "y": (-0.02, 0.02), "yaw": (-3.14, 3.14)},
+            "velocity_range": {},
+            "asset_cfg": SceneEntityCfg("blue_cube"),
+        },
+    )
+
+
+@configclass
+class LwhSO101ObservationsCfg:
+    """Policy 观测契约：关节状态、相机图像、末端状态和上一帧动作。"""
+
+    @configclass
+    class PolicyCfg(ObsGroup):
+        joint_pos = ObsTerm(func=mdp.joint_pos)
+        joint_vel = ObsTerm(func=mdp.joint_vel)
+        joint_pos_rel = ObsTerm(func=mdp.joint_pos_rel)
+        joint_vel_rel = ObsTerm(func=mdp.joint_vel_rel)
+        actions = ObsTerm(func=mdp.last_action)
+        wrist = ObsTerm(
+            func=mdp.image,
+            params={"sensor_cfg": SceneEntityCfg("wrist"), "data_type": "rgb", "normalize": False},
+        )
+        front = ObsTerm(
+            func=mdp.image,
+            params={"sensor_cfg": SceneEntityCfg("front"), "data_type": "rgb", "normalize": False},
+        )
+        overview = ObsTerm(
+            func=mdp.image,
+            params={"sensor_cfg": SceneEntityCfg("overview"), "data_type": "rgb", "normalize": False},
+        )
+        ee_frame_state = ObsTerm(
+            func=mdp.ee_frame_state,
+            params={"ee_frame_cfg": SceneEntityCfg("ee_frame"), "robot_cfg": SceneEntityCfg("robot")},
+        )
+        joint_pos_target = ObsTerm(func=mdp.joint_pos_target, params={"asset_cfg": SceneEntityCfg("robot")})
+
+        def __post_init__(self) -> None:
+            self.enable_corruption = False
+            self.concatenate_terms = False
+
+    policy: PolicyCfg = PolicyCfg()
+
+
+@configclass
+class LwhSO101RewardsCfg:
+    """暂不启用 RL 稠密奖励；后续 RL 阶段直接接 0/1 稀疏结果判定。"""
+
+
+@configclass
+class LwhSO101TerminationsCfg:
+    """默认只保留超时终止；遥操作与策略评估入口会关闭自动超时。"""
+
+    time_out = DoneTerm(func=mdp.time_out, time_out=True)
+
+
+@configclass
+class LwhSO101FruitsEnvCfg(ManagerBasedRLEnvCfg):
+    """SO101 多物体桌面任务的 ManagerBasedRLEnv 配置。"""
+
+    scene: LwhSO101FruitsSceneCfg = LwhSO101FruitsSceneCfg(num_envs=1, env_spacing=8.0)
+    observations: LwhSO101ObservationsCfg = LwhSO101ObservationsCfg()
+    actions: LwhSO101ActionsCfg = LwhSO101ActionsCfg()
+    events: LwhSO101FruitsEventCfg = LwhSO101FruitsEventCfg()
+    rewards: LwhSO101RewardsCfg = LwhSO101RewardsCfg()
+    terminations: LwhSO101TerminationsCfg = LwhSO101TerminationsCfg()
+    recorders: RecordTerm = RecordTerm()
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+
+        self.decimation = 1
+        self.episode_length_s = 25.0
+        self.viewer.origin_type = "env"
+        self.viewer.env_index = 0
+        self.viewer.eye = overview_camera_pos
+        self.viewer.lookat = camera_target_from_euler_xyz_deg(overview_camera_pos, overview_camera_rot_xyz_deg)
+
+        self.sim.dt = 1 / 60.0
+        self.sim.render_interval = 1
+        self.sim.physx.bounce_threshold_velocity = 0.01
+        self.sim.physx.friction_correlation_distance = 0.00625
+        # 单环境/小批量仿真缩小 PhysX GPU 预分配缓冲（默认按数千并行 RL 环境预留，会多占 ~1.8 GiB 显存）。
+        if self.scene.num_envs <= 4:
+            physx = self.sim.physx
+            physx.gpu_max_rigid_contact_count = 2**17
+            physx.gpu_max_rigid_patch_count = 2**15
+            physx.gpu_found_lost_pairs_capacity = 2**16
+            physx.gpu_found_lost_aggregate_pairs_capacity = 2**16
+            physx.gpu_total_aggregate_pairs_capacity = 2**16
+            physx.gpu_collision_stack_size = 2**22
+            physx.gpu_heap_capacity = 2**22
+            physx.gpu_temp_buffer_capacity = 2**20
+            physx.gpu_max_soft_body_contacts = 2**12
+            physx.gpu_max_particle_contacts = 2**12
+        self.sim.render.enable_translucency = True
+
+        self.scene.ee_frame.visualizer_cfg.markers["frame"].scale = (0.05, 0.05, 0.05)
+
+        self.scene.robot.init_state.pos = (0.35, -0.55, 0.01)
+        self.scene.robot.init_state.joint_pos = robot_initial_joint_pos
+
+    def use_teleop_device(self, teleop_device: str) -> None:
+        """按设备填充动作空间；键盘走 IK，真实 SO101 Leader 走关节位置。"""
+        self.scene.robot.spawn.rigid_props.disable_gravity = True
+        if teleop_device == "so101leader":
+            self.actions.arm_action = mdp.JointPositionActionCfg(
+                asset_name="robot",
+                joint_names=["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"],
+                scale=1.0,
+                use_default_offset=False,
+            )
+            self.actions.gripper_action = mdp.JointPositionActionCfg(
+                asset_name="robot",
+                joint_names=["gripper"],
+                scale=1.0,
+                use_default_offset=False,
+            )
+        elif teleop_device == "keyboard":
+            self.actions.arm_action = mdp.DifferentialInverseKinematicsActionCfg(
+                asset_name="robot",
+                joint_names=["shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"],
+                body_name="gripper",
+                controller=mdp.DifferentialIKControllerCfg(
+                    command_type="pose",
+                    ik_method="dls",
+                    use_relative_mode=True,
+                ),
+            )
+            self.actions.gripper_action = mdp.RelativeJointPositionActionCfg(
+                asset_name="robot",
+                joint_names=["shoulder_pan", "gripper"],
+                scale=1.0,
+            )
+        else:
+            raise ValueError(f"Unsupported teleop device: {teleop_device}")
+
+    def preprocess_device_action(self, action: dict[str, Any], teleop_device) -> torch.Tensor:
+        """将遥操作设备动作整理成 IsaacLab action tensor。"""
+        device = teleop_device.env.device
+        num_envs = teleop_device.env.num_envs
+        if "so101leader" in action:
+            joint_state = normalized_positions_to_sim_radians(action["joint_state"])
+            return torch.as_tensor(joint_state, device=device, dtype=torch.float32).repeat(num_envs, 1)
+
+        joint_state = torch.as_tensor(action["joint_state"], device=device, dtype=torch.float32)
+        return joint_state.reshape(1, -1).repeat(num_envs, 1)

@@ -46,3 +46,20 @@ def joint_pos_target(env: ManagerBasedEnv, asset_cfg: SceneEntityCfg = SceneEnti
     """读取 IsaacLab articulation 当前关节位置目标。"""
     asset: Articulation = env.scene[asset_cfg.name]
     return asset.data.joint_pos_target[:, asset_cfg.joint_ids]
+
+
+def is_object_in_zone(
+    env: ManagerBasedEnv,
+    object_name: str,
+    target_xy: tuple[float, float],
+    *,
+    radius_xy: float = 0.065,
+    min_z: float = 0.04,
+    max_z: float = 0.11,
+) -> torch.Tensor:
+    """0/1 自动成功判定：检查指定物体中心是否稳定落在目标容器区域内。"""
+    pos_local = env.scene[object_name].data.root_pos_w - env.scene.env_origins
+    target = torch.tensor(target_xy, device=pos_local.device, dtype=pos_local.dtype)
+    dist_xy = torch.linalg.norm(pos_local[:, :2] - target, dim=-1)
+    in_z = (pos_local[:, 2] >= min_z) & (pos_local[:, 2] <= max_z)
+    return (dist_xy <= radius_xy) & in_z

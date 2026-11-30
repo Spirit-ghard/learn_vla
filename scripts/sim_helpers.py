@@ -5,6 +5,16 @@ from __future__ import annotations
 import argparse
 import time
 
+TASK_ALIASES: dict[str, str] = {
+    "table": "Lwh-SO101-Table-v0",
+    "fruits": "Lwh-SO101-Fruits-v0",
+}
+
+
+def resolve_task_name(task_or_alias: str) -> str:
+    """将简短场景 ID（如 table / fruits）解析为完整的 Gym 任务名。"""
+    return TASK_ALIASES.get(task_or_alias.strip().lower(), task_or_alias)
+
 
 class RateLimiter:
     """按固定频率限制主循环速率，等待期间按需刷新窗口渲染。"""
@@ -73,7 +83,13 @@ def configure_sim_env_cfg(
 
 def add_teleop_args(parser: argparse.ArgumentParser) -> None:
     """为 teleop.py 和 record_hdf5.py 添加共用的仿真与遥操作参数。"""
-    parser.add_argument("--task", default="Lwh-SO101-Table-v0", help="已注册的 Gym 任务 ID。")
+    parser.add_argument(
+        "--id",
+        "--task",
+        dest="task",
+        default="table",
+        help="场景短 ID（table=原单杆场景 / fruits=多物体水果碗盘场景）或完整 Gym 任务名。",
+    )
     parser.add_argument("--num_envs", type=int, default=1, help="仿真环境数量。")
     parser.add_argument(
         "--teleop_device",

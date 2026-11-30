@@ -12,14 +12,22 @@ from isaac_runtime import ensure_isaac_runtime
 ensure_isaac_runtime()
 
 from isaaclab.app import AppLauncher  # noqa: E402
+from sim_helpers import RateLimiter, resolve_task_name  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="运行 LWH IsaacLab 仿真场景。")
-    parser.add_argument("--task", default="Lwh-SO101-Table-v0", help="已注册的 Gym 任务 ID。")
+    parser.add_argument(
+        "--id",
+        "--task",
+        dest="task",
+        default="table",
+        help="场景短 ID（table=原单杆场景 / fruits=多物体水果碗盘场景）或完整 Gym 任务名。",
+    )
     parser.add_argument("--num_envs", type=int, default=1, help="仿真环境数量。")
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
+    args.task = resolve_task_name(args.task)
     args.enable_cameras = True
     return args
 
@@ -33,7 +41,6 @@ import torch  # noqa: E402
 
 import lwh_isaaclab_tasks  # noqa: E402,F401
 from isaaclab_tasks.utils import parse_env_cfg  # noqa: E402
-from sim_helpers import RateLimiter  # noqa: E402
 
 
 def main() -> None:

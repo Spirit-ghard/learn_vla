@@ -1,0 +1,95 @@
+"""Reusable USD prop spawners for tabletop objects and concave containers."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import isaaclab.sim as sim_utils
+from isaaclab.sim import schemas
+from isaaclab.sim.spawners.from_files import spawn_from_usd
+from isaaclab.sim.utils import bind_physics_material, clone
+from isaacsim.core.utils.stage import get_current_stage
+from pxr import Sdf, Usd, UsdGeom, UsdPhysics
+
+
+DEFAULT_PROPS_ROOT = Path(__file__).resolve().parents[4] / "lwh_isaac_assets"
+PROPS_ROOT = Path(os.environ.get("LWH_ISAAC_ASSETS_ROOT", DEFAULT_PROPS_ROOT)).expanduser()
+
+
+def prop_usd_path(name: str) -> str:
+    """返回 lwh_isaac_assets/<name>/<name>.usd 的字符串路径。"""
+    return str(PROPS_ROOT / name / f"{name}.usd")
+
+
+def make_rigid_mesh_spawner(*, mass: float = 0.04, static_friction: float = 1.0, dynamic_friction: float = 0.8):
+    """构造带刚体、质量、高摩擦和凸包碰撞的自定义 USD spawn 函数。"""
+
+    @clone
+    def _spawn(
+        prim_path: str,
+        cfg: sim_utils.UsdFileCfg,
+        translation: tuple[float, float, float] | None = None,
+        orientation: tuple[float, float, float, float] | None = None,
+    ) -> Usd.Prim:
+        prim = spawn_from_usd(prim_path=prim_path, cfg=cfg, translation=translation, orientation=orientation)
+        stage = get_current_stage()
+        schemas.define_rigid_body_properties(
+            prim_path,
+            sim_utils.RigidBodyPropertiesCfg(
+                solver_position_iteration_count=16,
+                solver_velocity_iteration_count=1,
+                max_linear_velocity=1000.0,
+                max_angular_velocity=1000.0,
+                max_depenetration_velocity=3.0,
+                disable_gravity=False,
+            ),
+            stage=stage,
+        )
+        schemas.define_collision_properties(
+            prim_path,
+            sim_utils.CollisionPropertiesCfg(collision_enabled=True),
+            stage=stage,
+        )
+        schemas.define_mass_properties(
+            prim_path,
+            sim_utils.MassPropertiesCfg(mass=mass),
+            stage=stage,
+        )
+        for child_prim in Usd.PrimRange(prim):
+            if child_prim.IsA(UsdGeom.Mesh):
+                UsdPhysics.CollisionAPI.Apply(child_prim)
+                mesh_collision = UsdPhysics.MeshCollisionAPI.Apply(child_prim)
+                mesh_collision.CreateApproximationAttr("convexHull")
+        mat_path = f"{prim_path}/physics_material"
+        mat_cfg = sim_utils.RigidBodyMaterialCfg(static_friction=static_friction, dynamic_friction=dynamic_friction)
+        mat_cfg.func(mat_path, mat_cfg)
+        bind_physics_material(prim_path, mat_path)
+        return prim
+
+    return _spawn
+
+
+def make_static_container_spawner(*, static_friction: float = 0.95, dynamic_friction: float = 0.8):
+    """构造固定在桌面上的凹面容器（盘子/碗）spawn 函数，使用精确三角网格碰撞避免封口。"""
+
+    @clone
+    def _spawn(
+        prim_path: str,
+        cfg: sim_utils.UsdFileCfg,
+        translation: tuple[float, float, float] | None = None,
+        orientation: tuple[float, float, float, float] | None = None,
+    ) -> Usd.Prim:
+        prim = spawn_from_usd(prim_path=prim_path, cfg=cfg, translation=translation, orientation=orientation)
+        for child_prim in Usd.PrimRange(prim):
+            if child_prim.IsA(UsdGeom.Mesh):
+                UsdPhysics.CollisionAPI.Apply(child_prim)
+                # 静态无刚体网格支持精确三角网格（none），确保物体能落入碗/盘内部。
+                child_prim.CreateAttribute("physics:approximation", Sdf.ValueTypeNames.Token, False).Set("none")
+        mat_path = f"{prim_path}/physics_material"
+        mat_cfg = sim_utils.RigidBodyMaterialCfg(static_friction=static_friction, dynamic_friction=dynamic_friction)
+        mat_cfg.func(mat_path, mat_cfg)
+        bind_physics_material(prim_path, mat_path)
+        return prim
+
+    return _spawn

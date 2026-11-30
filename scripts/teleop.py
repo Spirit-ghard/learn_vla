@@ -21,7 +21,13 @@ if "--record" in sys.argv[1:]:
 ensure_isaac_runtime()
 
 from isaaclab.app import AppLauncher  # noqa: E402
-from sim_helpers import RateLimiter, add_teleop_args, configure_sim_env_cfg, create_teleop_device  # noqa: E402
+from sim_helpers import (  # noqa: E402
+    RateLimiter,
+    add_teleop_args,
+    configure_sim_env_cfg,
+    create_teleop_device,
+    resolve_task_name,
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -32,6 +38,7 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.headless:
         parser.error("遥操作需要 GUI 窗口，请不要传入 --headless。")
+    args.task = resolve_task_name(args.task)
     args.enable_cameras = True
     if args.rendering_mode is None and args.teleop_rendering_mode is not None:
         args.rendering_mode = args.teleop_rendering_mode

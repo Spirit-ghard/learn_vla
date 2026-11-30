@@ -31,7 +31,7 @@ mv /root/gpufree-data/remote_infer_ckpt/act_so101_table_030000 \
 远端服务器启动推理服务：
 
 ```bash
-/root/gpufree-data/lerobot05/bin/python remote_infer/serve_lerobot_policy.py
+/root/gpufree-data/lerobot05/bin/python scripts/remote_infer/serve_lerobot_policy.py
 ```
 
 本机按简短 ID 连接推理：

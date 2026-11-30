@@ -19,7 +19,13 @@ DEFAULT_OUTPUT = PROJECT_ROOT / "datasets/hdf5/lwh_so101_table.hdf5"
 ensure_isaac_runtime()
 
 from isaaclab.app import AppLauncher  # noqa: E402
-from sim_helpers import RateLimiter, add_teleop_args, configure_sim_env_cfg, create_teleop_device  # noqa: E402
+from sim_helpers import (  # noqa: E402
+    RateLimiter,
+    add_teleop_args,
+    configure_sim_env_cfg,
+    create_teleop_device,
+    resolve_task_name,
+)
 
 
 def next_available_output_path(path: Path) -> Path:
@@ -40,8 +46,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--output",
         type=Path,
-        default=DEFAULT_OUTPUT,
-        help="HDF5 输出路径；未指定 --overwrite/--append 时已存在文件会自动顺延编号。",
+        default=None,
+        help="HDF5 输出路径；省略时按场景自动命名，未指定 --overwrite/--append 时已存在文件会自动顺延编号。",
     )
     parser.add_argument("--overwrite", action="store_true", help="覆盖已存在的 HDF5 文件。")
     parser.add_argument("--append", action="store_true", help="向已存在的 HDF5 文件追加 episode。")
@@ -56,6 +62,14 @@ def parse_args() -> argparse.Namespace:
     if args.overwrite and args.append:
         parser.error("--overwrite 和 --append 不能同时使用。")
 
+    task_alias = args.task.strip().lower()
+    args.task = resolve_task_name(args.task)
+    if args.output is None:
+        args.output = (
+            PROJECT_ROOT / "datasets/hdf5/lwh_so101_fruits.hdf5"
+            if task_alias == "fruits" or args.task == "Lwh-SO101-Fruits-v0"
+            else DEFAULT_OUTPUT
+        )
     args.requested_output = args.output.expanduser().resolve()
     args.output = (
         args.requested_output
@@ -242,13 +256,12 @@ class HDF5TeleopRecorder:
             robot.data.joint_vel, squeeze_env=True
         ).astype(np.float32, copy=False)
 
-        if "banana" in env.scene.keys():
-            obj = env.scene["banana"]
-            frame["observation/env_state/object_root_pose"] = to_numpy(
-                obj.data.root_pose_w, squeeze_env=True
+        for object_key, obj in env.scene.rigid_objects.items():
+            frame[f"observation/env_state/{object_key}_root_pose"] = to_numpy(
+                obj.data.root_state_w[:, :7], squeeze_env=True
             ).astype(np.float32, copy=False)
-            frame["observation/env_state/object_root_velocity"] = to_numpy(
-                obj.data.root_vel_w, squeeze_env=True
+            frame[f"observation/env_state/{object_key}_root_velocity"] = to_numpy(
+                obj.data.root_state_w[:, 7:], squeeze_env=True
             ).astype(np.float32, copy=False)
 
         for key, value in frame.items():

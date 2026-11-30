@@ -19,9 +19,11 @@ from pathlib import Path
 import grpc
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = SCRIPT_DIR.parents[1]
 CLOUD_CKPT_DIR = Path("/root/gpufree-data/remote_infer_ckpt")
-DEFAULT_CKPT_DIR = CLOUD_CKPT_DIR if CLOUD_CKPT_DIR.exists() else PROJECT_ROOT / "checkpoints"
+LOCAL_CKPT_DIR = SCRIPT_DIR / "checkpoints"
+DEFAULT_CKPT_DIR = CLOUD_CKPT_DIR if CLOUD_CKPT_DIR.exists() else LOCAL_CKPT_DIR
 
 
 def parse_args() -> argparse.Namespace:

@@ -456,6 +456,19 @@ class LwhSO101TableEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.render_interval = 1
         self.sim.physx.bounce_threshold_velocity = 0.01
         self.sim.physx.friction_correlation_distance = 0.00625
+        # 单环境/小批量仿真缩小 PhysX GPU 预分配缓冲（默认按数千并行 RL 环境预留，会多占 ~1.8 GiB 显存）。
+        if self.scene.num_envs <= 4:
+            physx = self.sim.physx
+            physx.gpu_max_rigid_contact_count = 2**17
+            physx.gpu_max_rigid_patch_count = 2**15
+            physx.gpu_found_lost_pairs_capacity = 2**16
+            physx.gpu_found_lost_aggregate_pairs_capacity = 2**16
+            physx.gpu_total_aggregate_pairs_capacity = 2**16
+            physx.gpu_collision_stack_size = 2**22
+            physx.gpu_heap_capacity = 2**22
+            physx.gpu_temp_buffer_capacity = 2**20
+            physx.gpu_max_soft_body_contacts = 2**12
+            physx.gpu_max_particle_contacts = 2**12
         self.sim.render.enable_translucency = True
 
         self.scene.ee_frame.visualizer_cfg.markers["frame"].scale = (0.05, 0.05, 0.05)
