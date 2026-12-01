@@ -1,0 +1,7 @@
+# CUDA-enabled PyTorch must already be installed in the runtime environment.
+transformers==4.57.6
+numpy==2.2.6
+scipy==1.15.3
+Pillow==12.3.0
+opencv-python-headless==4.11.0.86
+requests>=2.32,<3

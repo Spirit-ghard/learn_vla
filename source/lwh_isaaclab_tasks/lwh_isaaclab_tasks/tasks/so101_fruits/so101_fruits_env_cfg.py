@@ -32,7 +32,7 @@ from lwh_isaaclab_tasks.assets.so101_constants import (
     SO101_LEADER_MOTOR_LIMITS,
 )
 
-from .. import mdp
+from .. import dr_utils, mdp
 from ..physx_utils import configure_physx_gpu_buffers
 
 # wrist 相机位姿（以 gripper 为 parent，已对齐真机腕部视角）
@@ -221,7 +221,12 @@ class LwhSO101FruitsSceneCfg(InteractiveSceneCfg):
             size=(0.66, 0.50, 0.04),
             collision_props=sim_utils.CollisionPropertiesCfg(collision_enabled=True),
             physics_material=sim_utils.RigidBodyMaterialCfg(static_friction=0.9, dynamic_friction=0.7),
-            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.46, 0.42, 0.36), roughness=0.75),
+            # 哑光中深灰（炭灰卡纸）：与白盘/红碗/4 物体/机械臂均有高对比度，且不反光不过曝
+            visual_material=sim_utils.PreviewSurfaceCfg(
+                diffuse_color=(0.20, 0.20, 0.21),
+                roughness=0.85,
+                metallic=0.0,
+            ),
         ),
     )
 
@@ -307,9 +312,15 @@ class LwhSO101FruitsSceneCfg(InteractiveSceneCfg):
         ),
     )
 
-    light = AssetBaseCfg(
-        prim_path="{ENV_REGEX_NS}/Light",
-        spawn=sim_utils.DomeLightCfg(color=(0.78, 0.78, 0.78), intensity=1000.0),
+    # 全局漫反射环境光 + 1 盏方向光（供 reset DR 变化色温与阴影方向，不随 num_envs 叠加过曝）
+    dome_light = AssetBaseCfg(
+        prim_path="/World/DomeLight",
+        spawn=sim_utils.DomeLightCfg(color=(0.92, 0.92, 0.92), intensity=900.0),
+    )
+    sun_light = AssetBaseCfg(
+        prim_path="/World/SunLight",
+        init_state=AssetBaseCfg.InitialStateCfg(rot=quat_from_euler_xyz_deg((45.0, 0.0, 35.0))),
+        spawn=sim_utils.DistantLightCfg(color=(0.98, 0.96, 0.92), intensity=800.0, angle=4.0),
     )
 
 
@@ -361,6 +372,17 @@ class LwhSO101FruitsEventCfg:
             "velocity_range": {},
             "asset_cfg": SceneEntityCfg("blue_cube"),
         },
+    )
+
+    # 5 项轻量级 Sim2Real reset DR（默认开启，可经 set_domain_randomization(False) 关闭对照）
+    dr_lighting = EventTerm(func=dr_utils.randomize_lighting, mode="reset")
+    dr_table_appearance = EventTerm(func=dr_utils.randomize_table_appearance, mode="reset")
+    dr_camera_poses = EventTerm(func=dr_utils.randomize_camera_poses, mode="reset")
+    dr_props_appearance = EventTerm(func=dr_utils.randomize_props_appearance, mode="reset")
+    dr_object_physics = EventTerm(
+        func=dr_utils.randomize_rigid_object_physics,
+        mode="reset",
+        params={"object_names": GRASP_OBJECT_NAMES},
     )
 
 
@@ -450,6 +472,20 @@ class LwhSO101FruitsEnvCfg(ManagerBasedRLEnvCfg):
     def sync_physx_gpu_buffers(self):
         """根据当前 scene.num_envs 动态对齐 PhysX GPU 缓冲档位（parse_env_cfg 改写 num_envs 后需同步）。"""
         return configure_physx_gpu_buffers(self.sim.physx, int(self.scene.num_envs))
+
+    def set_domain_randomization(self, enabled: bool) -> None:
+        """一键开关 5 项 Sim2Real reset DR（保留基础物体位姿随机化，便于消融对比）。"""
+        if enabled:
+            return
+        for term_name in (
+            "dr_lighting",
+            "dr_table_appearance",
+            "dr_camera_poses",
+            "dr_props_appearance",
+            "dr_object_physics",
+        ):
+            if hasattr(self.events, term_name):
+                setattr(self.events, term_name, None)
 
     def use_teleop_device(self, teleop_device: str) -> None:
         """按设备填充动作空间；键盘走 IK，真实 SO101 Leader 走关节位置。"""

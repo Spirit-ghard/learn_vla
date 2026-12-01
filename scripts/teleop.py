@@ -67,6 +67,7 @@ def main() -> None:
         quality=args_cli.quality,
         antialiasing_mode=args_cli.teleop_antialiasing_mode,
         rendering_mode=args_cli.teleop_rendering_mode,
+        enable_dr=not args_cli.no_dr,
     )
 
     env = gym.make(args_cli.task, cfg=env_cfg).unwrapped

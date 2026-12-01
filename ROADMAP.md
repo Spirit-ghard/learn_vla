@@ -82,7 +82,7 @@
 | 优先级 | DR 项 | 具体修改内容与范围 | 性能/显存开销 |
 | :--- | :--- | :--- | :--- |
 | **P0** | **1. 光照强度、色温与阴影方向** | 预置 `DomeLight`（强度 `400~1800`、色温 RGB `0.82~1.0`）+ 1 盏 `DistantLight`（随机方向与强度，制造真实方向阴影） | 几乎为 0（FPS 影响 < 5%） |
-| **P0** | **2. 黑色桌面微调（不用贴图）** | 桌面基准设为**黑色**，`reset` 时仅微调深灰～纯黑色差（如 RGB `0.03~0.14`）与 `roughness (0.30~0.90)`，不加载贴图 | 为 0（无贴图显存开销） |
+| **P0** | **2. 哑光中深灰桌面微调（不用贴图）** | 桌面基准设为**哑光中深灰（对应现实炭灰卡纸）**，与白盘/红碗/4 物体/机械臂均有高对比度且不反光；`reset` 时仅微调灰度（RGB `0.14~0.28`，含轻微色偏）与 `roughness (0.65~0.95)`，不加载贴图 | 为 0（无贴图显存开销） |
 | **P1** | **3. 相机位姿微扰（先对齐真机）** | 先按真机实拍画面对齐 `front`/`wrist` 基准位姿，再在 `reset` 时做小幅偏移（位置 `±1.0~1.5 cm`、姿态 `±2°~3°`） | 为 0（纯 Transform） |
 | **P1** | **4. 物体 & 容器轻度材质微扰** | 保持语义颜色不变，微调亮度（`0.8~1.2×`）与 `roughness (0.30~0.85)`，模拟不同相机曝光与材质反光 | 极低 |
 | **P1** | **5. 物体物理参数随机化** | 每次 `reset` 随机物体质量（`±30%`）与静/动摩擦系数（`0.5~1.3`） | 为 0（PhysX 标量属性） |
@@ -122,20 +122,20 @@
 
 ## 七、近期执行清单（按顺序推进）
 
-- [ ] **Step 1（进行中）：对齐真机相机 + 搭建 4 物体 + 2 容器 + 5 项 DR 场景**
-  - [x] 基础多物体场景已搭建：`so101_fruits_env_cfg.py`（`--id fruits`）已接入 4 物体（`banana`、`strawberry`、`orange`、`blue_cube`）+ 2 容器（白盘 `plate` + 红碗 `bowl`）、腕部真机视角对齐、4 物体基础 XY/Yaw 随机化、`mdp.is_object_in_zone` 0/1 判定，以及 `record_hdf5.py` 全刚体逐帧 6D 位姿录制
-  - [ ] 补齐真机 `front` 相机视角核验，将桌面改为黑色，并在 `so101_fruits_env_cfg.py` 接入 5 项 `reset` DR（光照阴影、黑桌色差/粗糙度、相机微扰、物体/容器材质微扰、物体质量/摩擦）
-  - [ ] 用 SO101 Leader 实测 4 物体抓握与碰撞参数，确认夹持稳定
-- [ ] **Step 2：仿真数据采集与质检（80 条）**
-  - [ ] 采集 2 目标物体 × 2 容器 × 20 条 = 80 条（其余 2 物体作为同框随机干扰物），用 `view_hdf5_web.py` 质检并直接转为多任务 LeRobotDataset v3
-- [ ] **Step 3：跑通 Exp 1（`SmolVLA` Baseline，无擦除推理）**
-  - [ ] 在云端 4090 正常训练 `SmolVLA`，权重放入 `/root/gpufree-data/remote_infer_ckpt/`，本机 `--id` 评测标准桌面与加干扰物桌面的基线成功率
-- [ ] **Step 4：落地 Exp 2（云端推理端接入 `paint_study` 擦除 Trick）**
-  - [ ] 改造 `paint.py` 使 SAM2 / Big-LaMa 常驻显存，接入 `scripts/remote_infer/serve_lerobot_policy.py`（仅异步 chunk 请求时擦除 `front`，透传 `wrist`）
-  - [ ] 使用**同一 Exp 1 权重**直接对照「无擦除 vs 有擦除」在 ID 与强干扰 OOD 上的成功率及延迟
-- [ ] **Step 5：落地 Exp 3（离线 1 变 N 运动学 DR 重渲染扩增 + 迁移真机）**
-  - [ ] 编写 HDF5 运动学 DR 重渲染回放脚本（关节角/action 不变，换光照/黑桌/材质/相机微扰重拍，0 人工成本扩增 3–5× 数据），重新训练 `SmolVLA`
-  - [ ] 采购对应实物、核验真机相机与标定，完成真实 SO101 Zero-shot 与少量真机 Co-training 评测，打通仿真与现实闭环
-- [ ] **Step 6：落地 Exp 4（云端挂机真 RL：冻结 SmolVLA + Residual SAC 外挂）**
-  - [ ] 在云端 4090 部署 `--headless` 无头 IsaacLab 并行环境（8–16 envs，0/1 自动成功判定）
-  - [ ] 搭建 **冻结 SmolVLA + 5–10 Hz Residual SAC** 全自动挂机训练，直接带着外挂在仿真与真实 SO101 上验收提分（效果彻底稳定后再按需考虑 PLD 蒸馏回单模型）
+- ⬜ **Step 1（进行中）：对齐真机相机 + 搭建 4 物体 + 2 容器 + 5 项 DR 场景**
+  - ✅ 基础多物体场景已搭建：`so101_fruits_env_cfg.py`（`--id fruits`）已接入 4 物体（`banana`、`strawberry`、`orange`、`blue_cube`）+ 2 容器（白盘 `plate` + 红碗 `bowl`）、腕部真机视角对齐、4 物体基础 XY/Yaw 随机化、`mdp.is_object_in_zone` 0/1 判定，以及 `record_hdf5.py` 全刚体逐帧 6D 位姿录制
+  - ✅ 桌面已改为哑光中深灰（对应现实炭灰卡纸），并在 `so101_fruits_env_cfg.py` + `tasks/dr_utils.py` 接入 5 项可开关 `reset` DR（光照阴影、桌面色差/粗糙度、相机微扰、物体/容器材质微扰、物体质量/摩擦）
+  - ⬜ 核验并对齐真机 `front` 相机视角，并用 SO101 Leader 实测 4 物体抓握与碰撞参数，确认夹持稳定
+- ⬜ **Step 2：仿真数据采集与质检（80 条）**
+  - ⬜ 采集 2 目标物体 × 2 容器 × 20 条 = 80 条（其余 2 物体作为同框随机干扰物），用 `view_hdf5_web.py` 质检并直接转为多任务 LeRobotDataset v3
+- ⬜ **Step 3：跑通 Exp 1（`SmolVLA` Baseline，无擦除推理）**
+  - ⬜ 在云端 4090 正常训练 `SmolVLA`，权重放入 `/root/gpufree-data/remote_infer_ckpt/`，本机 `--id` 评测标准桌面与加干扰物桌面的基线成功率
+- ⬜ **Step 4：落地 Exp 2（云端推理端接入 `paint_study` 擦除 Trick）**
+  - ⬜ 改造 `paint.py` 使 SAM2 / Big-LaMa 常驻显存，接入 `scripts/remote_infer/serve_lerobot_policy.py`（仅异步 chunk 请求时擦除 `front`，透传 `wrist`）
+  - ⬜ 使用**同一 Exp 1 权重**直接对照「无擦除 vs 有擦除」在 ID 与强干扰 OOD 上的成功率及延迟
+- ⬜ **Step 5：落地 Exp 3（离线 1 变 N 运动学 DR 重渲染扩增 + 迁移真机）**
+  - ⬜ 编写 HDF5 运动学 DR 重渲染回放脚本（关节角/action 不变，换光照/黑桌/材质/相机微扰重拍，0 人工成本扩增 3–5× 数据），重新训练 `SmolVLA`
+  - ⬜ 采购对应实物、核验真机相机与标定，完成真实 SO101 Zero-shot 与少量真机 Co-training 评测，打通仿真与现实闭环
+- ⬜ **Step 6：落地 Exp 4（云端挂机真 RL：冻结 SmolVLA + Residual SAC 外挂）**
+  - ⬜ 在云端 4090 部署 `--headless` 无头 IsaacLab 并行环境（8–16 envs，0/1 自动成功判定）
+  - ⬜ 搭建 **冻结 SmolVLA + 5–10 Hz Residual SAC** 全自动挂机训练，直接带着外挂在仿真与真实 SO101 上验收提分（效果彻底稳定后再按需考虑 PLD 蒸馏回单模型）

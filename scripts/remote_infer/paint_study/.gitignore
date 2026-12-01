@@ -1,0 +1,15 @@
+# 本地 API 密钥与大权重/缓存/输出严禁提交
+api_config.local.json
+models/
+results/
+docs/
+.deps/
+.gpu-runtime/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.png
+*.jpg
+*.mp4
+__pycache__/

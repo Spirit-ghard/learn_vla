@@ -51,6 +51,7 @@ def configure_sim_env_cfg(
     antialiasing_mode: str | None = None,
     rendering_mode: str | None = None,
     disable_timeout: bool = True,
+    enable_dr: bool = True,
 ) -> None:
     """按运行参数统一裁剪相机、地面、渲染间隔和超时配置。"""
     cameras_to_remove = {
@@ -79,6 +80,9 @@ def configure_sim_env_cfg(
 
     if disable_timeout:
         env_cfg.terminations.time_out = None
+
+    if not enable_dr and hasattr(env_cfg, "set_domain_randomization"):
+        env_cfg.set_domain_randomization(False)
 
     if hasattr(env_cfg, "sync_physx_gpu_buffers"):
         env_cfg.sync_physx_gpu_buffers()
@@ -115,6 +119,7 @@ def add_teleop_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--teleop_antialiasing_mode", default=None, choices=["Off", "TAA", "FXAA", "DLSS"])
     parser.add_argument("--teleop_rendering_mode", default=None, choices=["performance", "balanced", "quality"])
     parser.add_argument("--quality", action="store_true", help="使用 FXAA 与 quality 渲染预设。")
+    parser.add_argument("--no_dr", action="store_true", help="关闭 5 项 Sim2Real reset 域随机化（用于消融对照）。")
     parser.add_argument("--leader_port", default="/dev/ttyACM0", help="SO101 Leader 串口。")
     parser.add_argument("--leader_calibration", default=None, help="SO101 Leader 标定 JSON 路径。")
     parser.add_argument("--leader_id", default=None, help="LeRobot 缓存中的 Leader 标定 ID。")
