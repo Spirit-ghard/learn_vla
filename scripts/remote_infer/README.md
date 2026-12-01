@@ -15,6 +15,8 @@
 ## 启动方式
 
 ```bash
+cd /root/gpufree-data/lwh_robot_learning
+
 # 方式 1（推荐）：按本机客户端传入的 --id 自动查找权重与策略类型
 /root/gpufree-data/lerobot05/bin/python scripts/remote_infer/serve_lerobot_policy.py
 

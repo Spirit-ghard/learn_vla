@@ -29,7 +29,7 @@ configs/remote_policy_server_config.py
 
 ```bash
 conda activate isaac
-cd /home/a/lwh_code/lwh_robot_learning
+cd ~/lwh_code/lwh_robot_learning
 
 python3 scripts/run_policy_client.py --id act_so101_table_30k
 ```
@@ -52,7 +52,7 @@ R/N 后不会自动继续推理，需要再次按 B。`--policy_path` 是服务�
 
 ```bash
 conda activate lerobot05
-cd /home/a/lwh_code/lwh_robot_learning
+cd ~/lwh_code/lwh_robot_learning
 
 python3 scripts/remote_infer/serve_lerobot_policy.py \
   --host 127.0.0.1 \
@@ -64,7 +64,7 @@ python3 scripts/remote_infer/serve_lerobot_policy.py \
 
 ```bash
 conda activate isaac
-cd /home/a/lwh_code/lwh_robot_learning
+cd ~/lwh_code/lwh_robot_learning
 
 python3 scripts/run_policy_client.py \
   --local_policy_server \

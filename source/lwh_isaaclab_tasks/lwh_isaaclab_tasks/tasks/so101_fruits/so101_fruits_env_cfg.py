@@ -57,17 +57,16 @@ robot_initial_joint_pos = {joint: 0.0 for joint in SO101_JOINT_NAMES}
 table_top_z = 0.04
 
 # 4 个抓取物体（均位于机器人左侧可达区，完全避开机械臂中轴线遮挡）
-GRASP_OBJECT_NAMES = ("banana", "strawberry", "orange", "blue_cube")
-banana_init_pos = (0.16, -0.28, table_top_z + 0.002)
-strawberry_init_pos = (0.14, -0.41, table_top_z + 0.002)
-orange_init_pos = (0.24, -0.43, table_top_z + 0.002)
-blue_cube_size = 0.032
-blue_cube_init_pos = (0.25, -0.34, table_top_z + blue_cube_size * 0.5 + 0.002)
+GRASP_OBJECT_NAMES = ("banana", "strawberry", "orange", "starfruit")
+banana_init_pos = (0.13, -0.42, table_top_z + 0.002)
+strawberry_init_pos = (0.15, -0.25, table_top_z + 0.002)
+orange_init_pos = (0.25, -0.44, table_top_z + 0.002)
+starfruit_init_pos = (0.21, -0.31, table_top_z + 0.002)
 
-# 2 个颜色与造型区别明显的放置容器（白色浅盘 + 红色矮碗，位于右侧可达区）
+# 2 个纯色塑料碗（红色 + 蓝色，8.8 cm × 4.2 cm 实拍同款比例，位于右侧可达区）
 CONTAINER_CENTERS_XY = {
-    "plate": (0.53, -0.40),
-    "bowl": (0.49, -0.27),
+    "red_bowl": (0.50, -0.40),
+    "blue_bowl": (0.50, -0.27),
 }
 
 
@@ -129,7 +128,7 @@ def camera_target_from_euler_xyz_deg(
 
 @configclass
 class LwhSO101FruitsSceneCfg(InteractiveSceneCfg):
-    """SO101、桌面、4 个多语义抓取物体、2 个容器（白盘 + 红碗）、灯光和相机的场景配置。"""
+    """SO101、桌面、4 个多语义抓取物体、2 个纯色塑料碗（红碗 + 蓝碗）、灯光和相机的场景配置。"""
 
     robot: ArticulationCfg = SO101_FOLLOWER_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
 
@@ -221,7 +220,7 @@ class LwhSO101FruitsSceneCfg(InteractiveSceneCfg):
             size=(0.66, 0.50, 0.04),
             collision_props=sim_utils.CollisionPropertiesCfg(collision_enabled=True),
             physics_material=sim_utils.RigidBodyMaterialCfg(static_friction=0.9, dynamic_friction=0.7),
-            # 哑光中深灰（炭灰卡纸）：与白盘/红碗/4 物体/机械臂均有高对比度，且不反光不过曝
+            # 哑光中深灰（炭灰卡纸）：与红碗/蓝碗/4 物体/机械臂均有高对比度，且不反光不过曝
             visual_material=sim_utils.PreviewSurfaceCfg(
                 diffuse_color=(0.20, 0.20, 0.21),
                 roughness=0.85,
@@ -263,51 +262,59 @@ class LwhSO101FruitsSceneCfg(InteractiveSceneCfg):
         ),
     )
 
-    # 4. 蓝色方块（亮蓝纯色 3.2 cm 立方体，与黄/红/橙水果完全不撞色）
-    blue_cube: RigidObjectCfg = RigidObjectCfg(
-        prim_path="{ENV_REGEX_NS}/BlueCube",
-        init_state=RigidObjectCfg.InitialStateCfg(pos=blue_cube_init_pos, rot=(1.0, 0.0, 0.0, 0.0)),
-        spawn=sim_utils.CuboidCfg(
-            size=(blue_cube_size, blue_cube_size, blue_cube_size),
-            rigid_props=sim_utils.RigidBodyPropertiesCfg(
-                solver_position_iteration_count=16,
-                solver_velocity_iteration_count=1,
-                max_linear_velocity=1000.0,
-                max_angular_velocity=1000.0,
-                max_depenetration_velocity=3.0,
-                disable_gravity=False,
+    # 4. 杨桃（黄绿色五棱果，约 7.2 × 4.6 cm，双棱平稳着桌不滚动）
+    starfruit: RigidObjectCfg = RigidObjectCfg(
+        prim_path="{ENV_REGEX_NS}/Starfruit",
+        init_state=RigidObjectCfg.InitialStateCfg(pos=starfruit_init_pos, rot=(1.0, 0.0, 0.0, 0.0)),
+        spawn=sim_utils.UsdFileCfg(
+            usd_path=prop_usd_path("starfruit"),
+            scale=(1.0, 1.0, 1.0),
+            visual_material_path="fruit_material",
+            visual_material=sim_utils.PreviewSurfaceCfg(
+                diffuse_color=(0.46, 0.72, 0.12),
+                roughness=0.45,
+                metallic=0.0,
             ),
-            mass_props=sim_utils.MassPropertiesCfg(mass=0.035),
-            collision_props=sim_utils.CollisionPropertiesCfg(collision_enabled=True),
-            physics_material=sim_utils.RigidBodyMaterialCfg(static_friction=1.0, dynamic_friction=0.8),
-            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.10, 0.42, 0.90), roughness=0.65),
+            func=make_rigid_mesh_spawner(mass=0.045),
         ),
     )
 
-    # 容器 1：白色浅盘（直径约 13.0 cm，高约 2.4 cm）
-    plate = AssetBaseCfg(
-        prim_path="{ENV_REGEX_NS}/Plate",
+    # 容器 1：纯色红色 PP 塑料碗（1:1 实拍尺寸：口径 8.8 cm，底径 4.5 cm，高 4.2 cm）
+    red_bowl = AssetBaseCfg(
+        prim_path="{ENV_REGEX_NS}/RedBowl",
         init_state=AssetBaseCfg.InitialStateCfg(
-            pos=(CONTAINER_CENTERS_XY["plate"][0], CONTAINER_CENTERS_XY["plate"][1], table_top_z),
+            pos=(CONTAINER_CENTERS_XY["red_bowl"][0], CONTAINER_CENTERS_XY["red_bowl"][1], table_top_z),
             rot=(1.0, 0.0, 0.0, 0.0),
         ),
         spawn=sim_utils.UsdFileCfg(
-            usd_path=prop_usd_path("plate"),
-            scale=(0.64, 0.64, 0.64),
+            usd_path=prop_usd_path("plastic_bowl"),
+            scale=(1.0, 1.0, 1.0),
+            visual_material_path="plastic_material",
+            visual_material=sim_utils.PreviewSurfaceCfg(
+                diffuse_color=(0.82, 0.055, 0.028),
+                roughness=0.42,
+                metallic=0.0,
+            ),
             func=make_static_container_spawner(),
         ),
     )
 
-    # 容器 2：红色矮碗（直径约 12.6 cm，高约 4.3 cm）
-    bowl = AssetBaseCfg(
-        prim_path="{ENV_REGEX_NS}/Bowl",
+    # 容器 2：纯色蓝色 PP 塑料碗（1:1 实拍尺寸：口径 8.8 cm，底径 4.5 cm，高 4.2 cm）
+    blue_bowl = AssetBaseCfg(
+        prim_path="{ENV_REGEX_NS}/BlueBowl",
         init_state=AssetBaseCfg.InitialStateCfg(
-            pos=(CONTAINER_CENTERS_XY["bowl"][0], CONTAINER_CENTERS_XY["bowl"][1], table_top_z),
+            pos=(CONTAINER_CENTERS_XY["blue_bowl"][0], CONTAINER_CENTERS_XY["blue_bowl"][1], table_top_z),
             rot=(1.0, 0.0, 0.0, 0.0),
         ),
         spawn=sim_utils.UsdFileCfg(
-            usd_path=prop_usd_path("bowl"),
-            scale=(0.78, 0.78, 0.78),
+            usd_path=prop_usd_path("plastic_bowl"),
+            scale=(1.0, 1.0, 1.0),
+            visual_material_path="plastic_material",
+            visual_material=sim_utils.PreviewSurfaceCfg(
+                diffuse_color=(0.025, 0.25, 0.85),
+                roughness=0.42,
+                metallic=0.0,
+            ),
             func=make_static_container_spawner(),
         ),
     )
@@ -364,13 +371,13 @@ class LwhSO101FruitsEventCfg:
             "asset_cfg": SceneEntityCfg("orange"),
         },
     )
-    randomize_blue_cube = EventTerm(
+    randomize_starfruit = EventTerm(
         func=mdp.reset_root_state_uniform,
         mode="reset",
         params={
             "pose_range": {"x": (-0.02, 0.02), "y": (-0.02, 0.02), "yaw": (-3.14, 3.14)},
             "velocity_range": {},
-            "asset_cfg": SceneEntityCfg("blue_cube"),
+            "asset_cfg": SceneEntityCfg("starfruit"),
         },
     )
 

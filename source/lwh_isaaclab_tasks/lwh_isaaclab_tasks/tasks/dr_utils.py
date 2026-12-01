@@ -279,9 +279,9 @@ def randomize_props_appearance(
     env: ManagerBasedEnv,
     env_ids: torch.Tensor,
     *,
-    prop_rel_paths: Sequence[str] = ("Banana", "Strawberry", "Orange", "BlueCube", "Plate", "Bowl"),
-    brightness_scale_range: tuple[float, float] = (0.82, 1.18),
-    roughness_range: tuple[float, float] = (0.30, 0.85),
+    prop_rel_paths: Sequence[str] = ("Banana", "Strawberry", "Orange", "Starfruit", "RedBowl", "BlueBowl"),
+    brightness_scale_range: tuple[float, float] = (0.85, 1.15),
+    roughness_range: tuple[float, float] = (0.36, 0.62),
 ) -> None:
     """DR-4：对物体与容器做轻度亮度/粗糙度微扰，保持语义颜色与已有贴图不被破坏。"""
     stage = _get_stage()
@@ -321,7 +321,7 @@ def randomize_rigid_object_physics(
     env: ManagerBasedEnv,
     env_ids: torch.Tensor,
     *,
-    object_names: Sequence[str] = ("banana", "strawberry", "orange", "blue_cube"),
+    object_names: Sequence[str] = ("banana", "strawberry", "orange", "starfruit"),
     mass_scale_range: tuple[float, float] = (0.70, 1.30),
     static_friction_range: tuple[float, float] = (0.60, 1.30),
     dynamic_friction_ratio_range: tuple[float, float] = (0.75, 0.95),

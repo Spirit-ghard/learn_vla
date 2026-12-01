@@ -48,7 +48,7 @@ def parse_args() -> argparse.Namespace:
         "--task_description",
         dest="task_description",
         default=None,
-        help="写入每条 episode 的自然语言任务指令（供 SmolVLA 训练使用，例如：\"Pick up the banana and place it on the plate.\"）。",
+        help="写入每条 episode 的自然语言任务指令（供 SmolVLA 训练使用，例如：\"Pick up the banana and place it in the red bowl.\"）。",
     )
     parser.add_argument(
         "--output",
@@ -470,13 +470,13 @@ def main() -> None:
         if not args_cli.task_description:
             print(
                 "[警告] 未传入 --prompt / --task_description！若用于 SmolVLA 多任务训练，请传具体英文指令，"
-                "例如：--prompt \"Pick up the banana and place it on the plate.\"",
+                "例如：--prompt \"Pick up the banana and place it in the red bowl.\"",
                 flush=True,
             )
 
         def snapshot_container_poses() -> dict[str, list[float]]:
             poses: dict[str, list[float]] = {}
-            for name in ("plate", "bowl"):
+            for name in ("red_bowl", "blue_bowl", "white_bowl", "green_bowl", "plate", "bowl"):
                 cfg = getattr(env.scene.cfg, name, None)
                 if cfg is not None and hasattr(cfg, "init_state"):
                     poses[name] = [float(v) for v in (*cfg.init_state.pos, *cfg.init_state.rot)]

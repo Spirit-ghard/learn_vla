@@ -122,14 +122,15 @@
 
 ## 七、近期执行清单（按顺序推进）
 
-- ⬜ **Step 1（进行中）：对齐真机相机 + 搭建 4 物体 + 2 容器 + 5 项 DR 场景**
-  - ✅ 基础多物体场景已搭建：`so101_fruits_env_cfg.py`（`--id fruits`）已接入 4 物体（`banana`、`strawberry`、`orange`、`blue_cube`）+ 2 容器（白盘 `plate` + 红碗 `bowl`）、腕部真机视角对齐、4 物体基础 XY/Yaw 随机化、`mdp.is_object_in_zone` 0/1 判定，以及 `record_hdf5.py` 全刚体逐帧 6D 位姿录制
+- ✅ **Step 1（已完成）：对齐真机相机 + 搭建 4 物体 + 2 容器 + 5 项 DR 场景**
+  - ✅ 多物体场景已定型：`so101_fruits_env_cfg.py`（`--id fruits`）已接入 4 水果（`banana`、`strawberry`、`orange`、`starfruit` 五棱杨桃）+ 2 纯色光滑 PP 塑料碗（1:1 实拍口径 8.8 cm × 底径 4.5 cm × 高 4.2 cm，红碗 `red_bowl` + 蓝碗 `blue_bowl`）、真机对齐 `front`/`wrist` 视角、4 物体基础 XY/Yaw 随机化、`mdp.is_object_in_zone` 0/1 判定，以及 `record_hdf5.py` 多任务英文 `--prompt` + 全刚体逐帧 6D 位姿与容器位姿录制
   - ✅ 桌面已改为哑光中深灰（对应现实炭灰卡纸），并在 `so101_fruits_env_cfg.py` + `tasks/dr_utils.py` 接入 5 项可开关 `reset` DR（光照阴影、桌面色差/粗糙度、相机微扰、物体/容器材质微扰、物体质量/摩擦）
-  - ⬜ 核验并对齐真机 `front` 相机视角，并用 SO101 Leader 实测 4 物体抓握与碰撞参数，确认夹持稳定
-- ⬜ **Step 2：仿真数据采集与质检（80 条）**
-  - ⬜ 采集 2 目标物体 × 2 容器 × 20 条 = 80 条（其余 2 物体作为同框随机干扰物），用 `view_hdf5_web.py` 质检并直接转为多任务 LeRobotDataset v3
+  - ✅ 已用真实 SO101 Leader 实测抓握杨桃并平稳放入红碗（末帧距碗心 1.1 cm），同时完成「HDF5 录制 → 多任务 LeRobotDataset v3（video）转换 → 云端 RTX 4090 `SmolVLA`（`lerobot/smolvla_base`）训练与 checkpoint 落盘」全链路端到端冒烟验证（10 步 loss `1.861 → 0.967`，依赖与离线权重缓存 `/root/gpufree-data/hf_cache` 均已就绪）
+- ⬜ **Step 2（下一步）：仿真数据正式采集与质检（80 条）**
+  - ⬜ 采集 2 目标物体 × 2 容器（红碗 / 蓝碗）× 20 条 = 80 条（其余 2 物体作为同框随机干扰物），用 `view_hdf5_web.py` 质检并直接合并转为多任务 LeRobotDataset v3（video 格式）
 - ⬜ **Step 3：跑通 Exp 1（`SmolVLA` Baseline，无擦除推理）**
-  - ⬜ 在云端 4090 正常训练 `SmolVLA`，权重放入 `/root/gpufree-data/remote_infer_ckpt/`，本机 `--id` 评测标准桌面与加干扰物桌面的基线成功率
+  - ✅ 云端 `/root/gpufree-data/lerobot05` 已补齐 `SmolVLA` 依赖（`transformers==5.3.0`、`num2words`、`scipy`）、修复 `lerobot_05` 两处加载 bug 并预缓存 `SmolVLM2-500M-Video-Instruct` + `lerobot/smolvla_base`，单条实录数据已在 RTX 4090 上验证训练全流程跑通
+  - ⬜ 待 80 条正式数据上传后在云端 4090 完整训练 `SmolVLA`（20k steps），权重放入 `/root/gpufree-data/remote_infer_ckpt/`，本机 `--id` 评测标准桌面与加干扰物桌面的基线成功率
 - ⬜ **Step 4：落地 Exp 2（云端推理端接入 `paint_study` 擦除 Trick）**
   - ⬜ 改造 `paint.py` 使 SAM2 / Big-LaMa 常驻显存，接入 `scripts/remote_infer/serve_lerobot_policy.py`（仅异步 chunk 请求时擦除 `front`，透传 `wrist`）
   - ⬜ 使用**同一 Exp 1 权重**直接对照「无擦除 vs 有擦除」在 ID 与强干扰 OOD 上的成功率及延迟
