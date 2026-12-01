@@ -1,21 +1,29 @@
 # 项目后续演进计划（SO101 Sim-to-Real VLA + RL）
 
-本文档记录在完成基础 `ACT` 异步推理闭环后的下一阶段研发、采集与实验规划。
+本文档记录在打通本地仿真 + 云端异步推理基础设施后的下一阶段研发、采集与实验规划。后续不再新增 `ACT` 实验，直接以 `SmolVLA` 为基线展开四阶段递进消融：**Exp 1（Baseline）→ Exp 2（+推理擦除 Trick）→ Exp 3（+Sim2Real 轻量 DR 并打通真机）→ Exp 4（+云端挂机真 RL：冻结 SmolVLA + Residual SAC 外挂）**。
 
 ---
 
 ## 一、核心目标与推进原则
 
-1. **推进原则（Sim First, Then Real）**：**先采集仿真数据，把场景、模型、视觉擦除与 RL 整套流程在仿真里全部跑通并验证提分效果，后续再接入真机（Real）做 Sim2Real 迁移与实机评测。**
-2. **最终指标**：以 **真实 SO101 机械臂（Real-World）** 上的泛化成功率为最终衡量标准，而非仅在干净仿真中刷分。
-3. **实验范式**：采用论文式递进消融结构（**Baseline → +SmolVLA → +擦除无关图像 → +Sim2Real 合成/DR → +在线 RL**），不靠堆砌海量人工采集数据，而是通过方法叠加清晰展示成功率提升。
-4. **算力与部署分工**：全流程控制在 **≤ 2 × RTX 4090（48 GB 显存）** 以内；**本机**运行 IsaacLab 仿真/采集/客户端（仅传简短 `--id`），**云端 GPU 服务器**运行模型训练与 `remote_infer/serve_lerobot_policy.py` 推理服务（权重统一管理在 `/root/gpufree-data/remote_infer_ckpt`）。
+1. **推进原则（少人工、重算力、Sim-First → Real）**：人只录最初 80 条种子示教，其余扩增、视觉擦除与 RL 自进化全部交给云端 RTX 4090 自动完成；先跑通多物体场景、`SmolVLA`、推理擦除与轻量 DR 打通真机，再用云端无头仿真挂机跑真 RL 突破上限并迁回真机。
+2. **最终指标**：以 **真实 SO101 机械臂（Real-World）** 上的 4 维泛化成功率（ID / OOD-Spatial / OOD-Visual / OOD-Instruction）为最终衡量标准。
+3. **算力与部署分工**：全流程控制在 **≤ 2 × RTX 4090（48 GB 显存）** 以内；**本机**仅负责最初采集、轻量客户端与真机验收；**云端 GPU 服务器**承担模型训练、`paint_study` 在线视觉擦除、无头 IsaacLab 并行仿真与 RL 挂机训练（权重统一管理在 `/root/gpufree-data/remote_infer_ckpt`）。
 
 ---
 
-## 二、当下第一步：替换多物体仿真场景 & 仿真采集计划
+## 二、总体消融实验矩阵（Exp 1 → Exp 4）
 
-当下最简单直接的任务是：**先用 `lwh_isaac_assets/` 中的「香蕉 + 草莓 + 橘子 + 方块 + 浅盘/矮碗」替换掉原来的单棍子场景**，不等待真机硬件即可立刻开展采集与 `SmolVLA` 实验。
+| 实验编号 | 方案配置 | 核心定位与验证目标 | 算力需求 |
+| :--- | :--- | :--- | :--- |
+| **Exp 1 (Baseline)** | **`SmolVLA` (~450M)** 正常训练（80 条原始数据），推理**无擦除** | 建立纯 `SmolVLA` 基线，检验 4 物体同框 + 2 容器的 ID 与强干扰 OOD 成功率 | 单张 4090（~12–16 GB） |
+| **Exp 2 (+推理擦除 Trick)** | **同一 Exp 1 权重**（不重训），推理端开启 `paint_study` 擦除 `front` | **零重训推理 Trick**：与 Exp 1 直接对照，量化擦除无关物体与阴影对多物体 ID、杂乱干扰 OOD 的即插即用提分 | 单张 4090 |
+| **Exp 3 (+Sim2Real 轻量 DR)** | **5 项 `reset` DR + 1 变 N 运动学重渲染** + Exp 2 推理擦除 → **迁移真实 SO101**（Zero-shot + 少量真机 Co-training） | **强化仿真能力、打通真机**：低显存成本缩小视觉/几何/物理 Sim2Real Gap，打通仿真与真实 SO101 闭环 | 单张 4090 |
+| **Exp 4 (+云端挂机真 RL)** | **冻结 SmolVLA + 仿真并行 Residual SAC 外挂**（初目标直接带外挂部署，效果稳定后可选 PLD 蒸馏） | **用 GPU 挂机时间换人力，突破模仿上限**：同时利用成功与失败样本攻克边缘死角与抓歪自救，推理显存增量 < 0.5 GB，直接迁回真机提分 | 1–2 × 4090 |
+
+---
+
+## 三、场景搭建与第一轮采集方案（支撑 Exp 1 & Exp 2）
 
 ### 1. 道具资产清单（已整理至 `lwh_isaac_assets/`）
 
@@ -24,77 +32,110 @@
 | **香蕉** (`banana`) | `lwh_isaac_assets/banana/banana.usd` | 19.7 × 7.4 × 3.9 cm（仿真可缩至 ~14 cm） | 仿真哑光泡沫香蕉（长 13–16 cm，粗 2.5–3 cm） |
 | **草莓** (`strawberry`) | `lwh_isaac_assets/strawberry/strawberry.usd` | 4.5 × 4.6 × 4.5 cm | 仿真哑光泡沫/软胶大草莓（4.5–5.5 cm） |
 | **橘子** (`orange`) | `lwh_isaac_assets/orange/orange.usd` | 5.5 × 4.4 × 5.3 cm | 迷你仿真砂糖橘（**直径 4.5–5.5 cm，哑光防滑**） |
-| **方块** (`cube`) | `lwh_isaac_assets/cube/cube.usd` | 3.0 × 3.0 × 3.0 cm | 3.0–3.5 cm 哑光蓝色/绿色原木块（可多备色块用于叠放） |
+| **方块** (`cube`) | `lwh_isaac_assets/cube/cube.usd` | 3.0 × 3.0 × 3.0 cm | 3.0–3.5 cm 哑光蓝色/绿色原木块 |
 | **浅盘** (`plate`) | `lwh_isaac_assets/plate/plate.usd` | 20.3 × 3.7 × 20.3 cm | 哑光白/浅灰浅盘（直径 15–18 cm，高 ≤ 2.5 cm） |
 | **矮碗** (`bowl`) | `lwh_isaac_assets/bowl/bowl.usd` | 16.1 × 5.5 × 16.1 cm | 浅口塑料碗（口径 13–16 cm，高 ≤ 5 cm，如宜家 KALAS） |
 
-### 2. 第一轮仿真数据采集计划（目标：明晚完成）
+> **双容器选型建议**：优先使用 **`plate`（浅盘） + `bowl`（矮碗）**（或高对比度的双色碗，如白碗 + 红碗），形态与语义差异越大，VLM grounding 与 SmolVLA 区分越稳。
 
-- **场景设定**：桌面同时摆放 4 个物体（`banana` / `strawberry` / `orange` / `cube`）+ 目标容器（默认 `plate`，后续可扩展双容器 `plate` + `bowl`），每次 `reset` 随机化各物体在工作区内的 XY 位置与偏航角（避开碰撞重叠）。
-- **采集数量与耗时预估**：
-  - 每个目标物体采集 **15–20 条**高质量成功演示，共 **60–80 条**（每条约 10–15 秒，总录制 + 质检耗时约 30–45 分钟，明晚即可完成）。
-  - 对应语言指令模板（按物体分 HDF5 文件录制，转换 LeRobotDataset 时合并为一个多任务数据集）：
-    - `"Pick up the banana and place it on the plate."`（15–20 条）
-    - `"Pick up the strawberry and place it on the plate."`（15–20 条）
-    - `"Pick up the orange and place it on the plate."`（15–20 条）
-    - `"Pick up the cube and place it on the plate."`（15–20 条）
-- **录制与质检约定**：
-  - 使用真实 SO101 Leader 遥操作录制：`python3 scripts/record_hdf5.py --camera_mode triple --output datasets/hdf5/fruits_<物体>.hdf5`；
-  - 录制后用 `scripts/view_hdf5_web.py` 快速剔除失败/卡顿轨迹；
-  - 用 `scripts/convert_hdf5_to_lerobot.py`（仅保留 `front + wrist` 训练视角，30 FPS）转换为 LeRobotDataset v3 并传到云端服务器。
+### 2. 第一轮采集计划（4 物体 + 2 容器，先采 2×2×20 = 80 条）
+
+- **场景设定**：桌面每次同框摆放 **4 个待抓物体**（`banana` / `strawberry` / `orange` / `cube`）+ **2 个放置容器**（`plate` + `bowl` 或双色碗）。
+- **采集分配（共 80 条，正常训练，不做离线擦除）**：
+  - `"Pick up the banana and place it on the plate."` —— **20 条**
+  - `"Pick up the banana and place it in the bowl."` —— **20 条**
+  - `"Pick up the <obj2> and place it on the plate."` —— **20 条**
+  - `"Pick up the <obj2> and place it in the bowl."` —— **20 条**
+  - 剩余 2 种物体作为常驻随机干扰物（每次 `reset` 同样随机位移），每个抓取原语与放置原语共享 40 条示范。
+- **采集约束**：
+  1. 第一轮物体做 **XY 位置（`±0.04~0.06 m`，防重叠）+ 绕 Z 轴姿态（Yaw）轻微扰动**，两容器在各自目标区小幅扰动 `±0.02~0.03 m`；
+  2. 正式录制前先对齐真机 `front`/`wrist` 相机大致视角，并用 SO101 Leader 实测物理抓取与摩擦参数，确保不打滑；
+  3. 录制使用 `--camera_mode triple`，同时把每帧的机器人关节角与全部 6 个道具 6D 位姿写入 HDF5；转换 LeRobotDataset v3 时仅保留 `front + wrist`（30 FPS）。
 
 ---
 
-## 三、重点措施与论文级递进消融设计
+## 四、Exp 2 实施细节：纯推理端 `paint_study` 视觉擦除
 
-### 重点措施：擦除无关图像方案（Irrelevant Visual Erasure / Background & Distractor Masking）
+> 复用 `/home/sdcdk/lwh_code/paint_study`（`paint.py` 中的 `VisualPreprocessor`：首帧百炼 Qwen3.5 grounding + SAM2.1-tiny 分割 + 阴影估计 + `big-lama.pt` 逼真桌面补全；后续帧仅跑常驻 SAM2.1-tiny 视频跟踪 + `motion_guard` + 背景合成）。
 
-> **核心动机**：VLA 在视觉泛化与 Sim-to-Real 迁移中最大的掉点来源之一是**过拟合桌面背景、光照纹理与非目标干扰物**。
+1. **训练不动，仅推理挂载（Zero-shot Trick）**：由于 `big-lama.pt` 补全的是自然真实感桌面而非纯黑掩码，直接复用 **Exp 1 训练好的同一份 `SmolVLA` 权重**，在推理时开关擦除即可对比 Exp 1 vs Exp 2。
+2. **双相机策略**：仅擦除固定视角的 **`front`** 相机；随夹爪运动的 **`wrist`** 相机直接透传原图（避免破坏固定背景假设触发 `SceneChangedError`）。
+3. **云端异步加速（机械臂 30Hz 零卡顿）**：
+   - 部署在云端 4090 的 `scripts/remote_infer/serve_lerobot_policy.py`，不占本机 6GB 显存；
+   - 改造 `paint.py` 使 `Sam2VideoModel (bf16)` 与 `big-lama.pt` 服务启动时常驻显存，新 episode 仅重置 `Sam2VideoInferenceSession`；
+   - 按 `B` 启动 episode 首帧时执行 1 次 `initialize()`（调 1 次百炼 API + LaMa）；运行期间**仅在客户端上传 `SendObservations`（每 ~0.7s / ~1.4Hz）时调用 1 次 `process_frame()`**（4090 跑 640×480 约 15–25 ms），总耗时完全隐藏在本地 ~1.3s 的异步动作队列中。
 
-- **方案思路**：
-  - 在训练数据预处理与在线推理前，对 `front` / `wrist` 图像中与当前任务无关的背景区域（桌面杂物、墙面、非目标物体等）进行**擦除或掩码处理**（仅保留 **机械臂 + 语言指令指定的目标物体 + 目标容器**，其余像素统一置灰/置黑或做随机背景替换）。
-  - **仿真验证阶段**：既可用 IsaacLab 语义分割掩码快速验证上限，也可用开放词汇分割（如 Grounded-SAM / SAM2 / FastSAM）构建与真机完全一致的端到端擦除管线。
-  - **核心收益**：
-    1. **数据效率倍增**：同样 60–80 条数据，策略无需花费容量记忆无关背景，多物体指令跟随更稳；
-    2. **天然打通 Sim2Real**：当无关背景被统一擦除后，仿真渲染图与真实相机图的外观差异大幅缩小，为后续接入真机奠定极强泛化基础。
+---
 
-### 递进消融实验矩阵
+## 五、Exp 3 实施细节：Sim2Real 轻量级 DR 方案（不引入 Cosmos 等重算力模型）
 
-| 实验编号 | 方案配置 | 核心验证目标 | 算力需求 |
+**核心目标**：在不重新人工录制、不引入高显存视频生成模型的前提下，通过 **可开关的 IsaacLab 引擎内 DR + 1 变 N 离线运动学重渲染**，用极低显存与时间成本强化仿真泛化能力并打通真实 SO101。
+
+### 1. 实施节奏：默认每次 `reset` 启用 DR + 离线 1 变 N 重渲染扩增
+在场景配置中把 DR 封装为 `EventTerm`（仅在 `reset` 时修改已有 USD/PhysX 属性，不在 60Hz `step()` 中做重操作；同时保留关闭开关方便对照测试）：
+- **前置准备（先对齐真机相机）**：在开展正式采集与相机外参微扰之前，**先确认真机上的 `front` / `wrist` 相机实际安装视角与画面范围**，先把仿真相机基准位姿与真机对齐；
+- **每次 `reset` 即触发 DR**：录制每条 episode 时自动随机光照、黑色桌面色差/粗糙度、物体/容器轻度材质微扰、相机微小外参偏移以及物体质量与摩擦，让原始 80 条数据本身就具备丰富多样性；同时把每帧的机器人关节角 + 全部 6 个道具（4 物体 + 2 容器）6D 位姿完整写入 HDF5；
+- **离线 1 变 N 运动学重渲染扩增**：基于同一批 80 条 HDF5，**关节角、action 与物体运动轨迹完全不变**，跳过物理仿真直接按帧写回位姿、每轮重新触发视觉 DR 并 `sim.render()` 重拍 `front + wrist`（可选顺带重排未抓取的 2 个干扰物位置），0 人工重录即可扩充 3–5× 视觉多样性数据。
+
+### 2. 具体 DR 清单与性能控制（适配本机 RTX 3060 6GB）
+
+| 优先级 | DR 项 | 具体修改内容与范围 | 性能/显存开销 |
 | :--- | :--- | :--- | :--- |
-| **Exp 0 (Baseline)** | `ACT` + 60–80 条多物体仿真数据 | 作为基线，检验无语言条件的小策略在多物体同框时的局限性 | 单张 4090 |
-| **Exp 1 (+措施 1：换带 L 的 VLA)** | **`SmolVLA` (~450M)** + 同等 60–80 条仿真数据 | 验证 VLM 预训练先验与语言指令区分能力（明晚采集完后立刻开训） | 单张 4090 全参微调（~12–16 GB） |
-| **Exp 2 (+措施 2：擦除无关图像)** | **`SmolVLA` + 无关图像/背景擦除方案** | **重点消融**：量化擦除无关背景与非目标区域对多物体成功率、抗干扰与换背景 OOD 的提升幅度 | 单张 4090 |
-| **Exp 3 (+措施 3：Sim2Real 合成与 DR)** | Exp 2 + IsaacLab 自动轨迹合成（Mimic 思路，200–300 条）+ 视觉/物理 DR | 扩展大范围空间覆盖与动力学鲁棒性，为真机迁移做准备 | 单张 4090 |
-| **Exp 4 (+措施 4：VLA + 在线 RL)** | Exp 3 + 仿真并行在线探索（0/1 稀疏结果奖励：**Iterative RFT → Flow-GRPO / Residual SAC**） | 提升 OOD-Spatial 成功率与末端精度，涌现**抓歪后自主二次调整/失败恢复**行为 | 双张 4090 解耦（卡 0 跑仿真 rollout，卡 1 跑更新） |
-| **Exp 5 (真机迁移与可选对照)** | 接入真实 SO101（Zero-shot + 少量真机 Co-training），可选对比 `pi0.5` (LoRA) | 在真机 4 维评测集（ID / OOD-Spatial / OOD-Visual / OOD-Instruction）上完整复现递进提分曲线 | 1–2 × 4090 |
+| **P0** | **1. 光照强度、色温与阴影方向** | 预置 `DomeLight`（强度 `400~1800`、色温 RGB `0.82~1.0`）+ 1 盏 `DistantLight`（随机方向与强度，制造真实方向阴影） | 几乎为 0（FPS 影响 < 5%） |
+| **P0** | **2. 黑色桌面微调（不用贴图）** | 桌面基准设为**黑色**，`reset` 时仅微调深灰～纯黑色差（如 RGB `0.03~0.14`）与 `roughness (0.30~0.90)`，不加载贴图 | 为 0（无贴图显存开销） |
+| **P1** | **3. 相机位姿微扰（先对齐真机）** | 先按真机实拍画面对齐 `front`/`wrist` 基准位姿，再在 `reset` 时做小幅偏移（位置 `±1.0~1.5 cm`、姿态 `±2°~3°`） | 为 0（纯 Transform） |
+| **P1** | **4. 物体 & 容器轻度材质微扰** | 保持语义颜色不变，微调亮度（`0.8~1.2×`）与 `roughness (0.30~0.85)`，模拟不同相机曝光与材质反光 | 极低 |
+| **P1** | **5. 物体物理参数随机化** | 每次 `reset` 随机物体质量（`±30%`）与静/动摩擦系数（`0.5~1.3`） | 为 0（PhysX 标量属性） |
+| **P2（暂不改）** | **6. 机器人本体重力与 PD** | 现阶段保持默认稳健配置不折腾；仅当真机实测出现明显下垂或慢半拍时，再开启重力并做 `stiffness`/`damping (±15%)` 对齐 | 为 0（PhysX 标量属性） |
+| **P2** | **7. 训练侧 2D 相机增强** | 在 LeRobot 训练管线开启轻度 `ColorJitter` 与高斯噪点，模拟真实 USB 摄像头白平衡与噪点 | 仿真端 0 开销 |
+
+> **避坑（防 6GB 显存卡顿/OOM）**：① 所有灯光在启动时预置，**禁止在 `reset` 时动态创建/删除 USD Prim 或加载 4K HDRI/重型贴图**；② 保持现有 RTX Real-Time 渲染模式，只用 `DomeLight + 1 盏 DistantLight`，不加多盏复杂面光源或 Path Tracing。
+
+### 3. 空间扩增（按需）与真机迁移 Co-training
+1. **空间范围扩增（按需）**：若需从 `±5 cm` 扩到全桌面，再按 Mimic 思路对种子轨迹做物体位姿平移 + IK 重生成并筛选物理成功样本；
+2. **Zero-shot 真机摸底**：将 DR 扩增训出的 `SmolVLA` + 云端 `paint_study` 推理擦除部署到真实 SO101（`front` 擦除把真机杂乱桌面拉回干净分布，与 DR 形成双重增益）；
+3. **少量真机 Co-training（20–40 条）**：补录每任务 5–10 条真实 SO101 轨迹与仿真 DR 数据混合微调，消除真实镜头畸变与夹爪形变等残余 Gap，稳定真机基础成功率到 **60%–80%+**。
 
 ---
 
-## 四、关键技术路线细节
+## 六、Exp 4 实施细节：云端全自动挂机真 RL（冻结 SmolVLA + Residual SAC 外挂）
 
-1. **模型选择（LeRobot 0.5.1 原生支持）**：
-   - 主力模型用 **`SmolVLA`（~450M）**：单 4090 训练快、推理延迟低、易做消融，且支持双 4090 在线 RL；
-   - 后续按需用 **`pi0.5`（LoRA）** 作为大模型纯 SFT 对照上限。
-2. **Sim2Real 策略（参考 Seeed reBot × NVIDIA Isaac，适配 ≤ 2×4090）**：
-   - 结合 **擦除无关图像 + 视觉/物理 DR + IsaacLab 轨迹合成（Mimic 思路）+ 后续少量真机 Co-training**，避免在 4090 上引入过重的离线视频生成开销。
-3. **VLA + RL 落地方案（借鉴 SimpleVLA-RL，适配 2×4090）**：
-   - GPU 0 运行 IsaacLab 并行环境（`num_envs = 8~16`，0/1 稀疏成功奖励）采样 rollout，GPU 1 专注策略更新；
-   - 先跑通 **Iterative RFT**（筛选成功与恢复轨迹持续迭代微调，天然适配 Flow Matching），再进阶 **Flow-GRPO**（引入失败轨迹负优势）或 **冻结 VLA + Residual SAC**。
+**核心思想（用 GPU 挂机时间换人工体力）**：不魔改 `SmolVLA` 内部的 Flow Matching（放弃高改造成本的 Flow-GRPO），也不用人工守着真机折腾几小时；直接在**云端 RTX 4090 的无头 IsaacLab 并行仿真（`--headless`, `num_envs = 8~16`）**里全自动挂机跑真正的强化学习。**初目标直接带着轻量外挂一起推理部署**（额外显存 < 0.5 GB、额外延迟 1–2 ms）；等带着外挂在仿真与真机上效果彻底稳定后，再视需要考虑蒸馏回单模型。
+
+### 1. 为什么选「冻结 SmolVLA + 轻量 Residual SAC 外挂」？
+- **真 RL（同时吃成功 + 失败样本）**：相比纯 Iterative RFT（仅过滤成功轨迹做 SFT，本质是数据扩充），**Residual SAC** 拥有 Actor + Critic（Q 函数），成功（`r=1`）和失败（`r=0`）样本都利用，能主动把边缘失败死角往正确方向修正。
+- **工程轻量、显存友好**：完全不改 `SmolVLA` 内部去噪架构，优先复用 `SmolVLA` 已提取的视觉+语言特征（外挂为纯小 MLP：推理 < 0.1 GB、训练 ~0.5–1 GB；即便单独配轻量视觉编码器，训练也仅 ~2–4 GB）。单张 RTX 4090 (24 GB) 即可同时跑下 **8 并行无头仿真（~10–12 GB）+ 冻结 SmolVLA（~2 GB）+ Residual SAC 训练（~1–3 GB）**。
+
+### 2. 实施路线
+1. **主目标（云端挂机训好并直接带外挂部署）**：
+   - **环境设置**：在云端 4090 部署 `--headless` 无头 IsaacLab，开启 Exp 3 的 5 项 DR，并**进一步拉大物体位置/朝向随机范围**（覆盖全桌面边缘死角），使用 0/1 自动成功判定（物体落入目标容器 = 1，否则 = 0）；
+   - **双频率残差架构**：
+     - 冻结 Exp 3 训好的 `SmolVLA`（30 Hz 输出基础动作 $a_{\text{base}}$，保留全部语言与宏观抓取能力）；
+     - 外挂轻量 **Residual Actor + Ensemble Critics（SAC）**，以 **5–10 Hz** 决策（将单集 RL 步数压缩至 ~75–150 步，大幅加速 0/1 稀疏奖励收敛），输入 `(视觉/语言特征, 6D 关节状态, 任务编码, a_base)`，输出硬限幅微调残差：
+       $$a_{\text{exec}} = a_{\text{base}} + \text{clip}(\Delta a_{\text{RL}}, -\epsilon, +\epsilon), \quad \epsilon \approx 0.05 \sim 0.08\text{ rad}$$
+   - **Off-Policy 高效挂机训练**：Replay Buffer 放在 CPU 内存（50% 原有成功示范池 + 50% 并行仿真在线探索池）+ 高 UTD Ratio + Critic LayerNorm，无人值守挂机通宵；训完后直接以 **「SmolVLA + Residual 外挂」** 组合部署到仿真与真实 SO101 验收（仅需在推理服务端多加载几 MB 外挂权重）。
+2. **后续可选优化（确认效果完全没问题后再考虑）**：
+   - **PLD 蒸馏回单模型**：若希望去掉外挂、回归单一模型部署，可用训强的「SmolVLA + Residual 外挂」在仿真自动采集 400–600 条高成功率与自救轨迹，微调回单个 `SmolVLA` 后再卸载外挂；
+   - **真机在线微调**：由于 Residual SAC 样本效率高且带 `±0.05 rad` 安全限幅，同一套外挂代码也可按需无缝切到真实 SO101 上配合 Leader 接管（LeRobot HIL-SERL）继续精调。
 
 ---
 
-## 五、近期执行清单（按顺序推进）
+## 七、近期执行清单（按顺序推进）
 
-- [ ] **Step 1（立即执行）：替换水果 + 方块仿真场景**
-  - [ ] 将 `lwh_isaac_assets/`（香蕉、草莓、橘子、方块、盘子）接入 `so101_table_env_cfg.py`，加入随机位置/朝向与 0/1 成功判定
-- [ ] **Step 2（明晚完成）：仿真数据采集与质检**
-  - [ ] 采集 4 物体 × 15–20 条 = 60–80 条多物体仿真示教，用 `view_hdf5_web.py` 检查并转成 LeRobotDataset v3
-- [ ] **Step 3：训练 `SmolVLA` Baseline（Exp 1）**
-  - [ ] 在云端 4090 上跑通 `SmolVLA` 训练，将权重放入 `/root/gpufree-data/remote_infer_ckpt/`，本机 `--id` 闭环评测仿真成功率
-- [ ] **Step 4（重点）：落地「擦除无关图像」方案（Exp 2）**
-  - [ ] 实现图像前景保留 / 无关背景与干扰物擦除管线，重新训练并对比 Exp 1 vs Exp 2 在标准场景与换背景/加干扰物 OOD 场景下的成功率
-- [ ] **Step 5：叠加仿真合成 / DR（Exp 3）与 VLA + 在线 RL（Exp 4）**
-  - [ ] 补齐 OOD 空间泛化与失败恢复能力，形成完整仿真消融表格
-- [ ] **Step 6：接入真机 SO101（Exp 5）**
-  - [ ] 采购对应实物、对齐相机与关节标定，将全套消融迁移到真实 SO101 上评测并补充少量真机 Co-training 对比
+- [ ] **Step 1（进行中）：对齐真机相机 + 搭建 4 物体 + 2 容器 + 5 项 DR 场景**
+  - [x] 基础多物体场景已搭建：`so101_fruits_env_cfg.py`（`--id fruits`）已接入 4 物体（`banana`、`strawberry`、`orange`、`blue_cube`）+ 2 容器（白盘 `plate` + 红碗 `bowl`）、腕部真机视角对齐、4 物体基础 XY/Yaw 随机化、`mdp.is_object_in_zone` 0/1 判定，以及 `record_hdf5.py` 全刚体逐帧 6D 位姿录制
+  - [ ] 补齐真机 `front` 相机视角核验，将桌面改为黑色，并在 `so101_fruits_env_cfg.py` 接入 5 项 `reset` DR（光照阴影、黑桌色差/粗糙度、相机微扰、物体/容器材质微扰、物体质量/摩擦）
+  - [ ] 用 SO101 Leader 实测 4 物体抓握与碰撞参数，确认夹持稳定
+- [ ] **Step 2：仿真数据采集与质检（80 条）**
+  - [ ] 采集 2 目标物体 × 2 容器 × 20 条 = 80 条（其余 2 物体作为同框随机干扰物），用 `view_hdf5_web.py` 质检并直接转为多任务 LeRobotDataset v3
+- [ ] **Step 3：跑通 Exp 1（`SmolVLA` Baseline，无擦除推理）**
+  - [ ] 在云端 4090 正常训练 `SmolVLA`，权重放入 `/root/gpufree-data/remote_infer_ckpt/`，本机 `--id` 评测标准桌面与加干扰物桌面的基线成功率
+- [ ] **Step 4：落地 Exp 2（云端推理端接入 `paint_study` 擦除 Trick）**
+  - [ ] 改造 `paint.py` 使 SAM2 / Big-LaMa 常驻显存，接入 `scripts/remote_infer/serve_lerobot_policy.py`（仅异步 chunk 请求时擦除 `front`，透传 `wrist`）
+  - [ ] 使用**同一 Exp 1 权重**直接对照「无擦除 vs 有擦除」在 ID 与强干扰 OOD 上的成功率及延迟
+- [ ] **Step 5：落地 Exp 3（离线 1 变 N 运动学 DR 重渲染扩增 + 迁移真机）**
+  - [ ] 编写 HDF5 运动学 DR 重渲染回放脚本（关节角/action 不变，换光照/黑桌/材质/相机微扰重拍，0 人工成本扩增 3–5× 数据），重新训练 `SmolVLA`
+  - [ ] 采购对应实物、核验真机相机与标定，完成真实 SO101 Zero-shot 与少量真机 Co-training 评测，打通仿真与现实闭环
+- [ ] **Step 6：落地 Exp 4（云端挂机真 RL：冻结 SmolVLA + Residual SAC 外挂）**
+  - [ ] 在云端 4090 部署 `--headless` 无头 IsaacLab 并行环境（8–16 envs，0/1 自动成功判定）
+  - [ ] 搭建 **冻结 SmolVLA + 5–10 Hz Residual SAC** 全自动挂机训练，直接带着外挂在仿真与真实 SO101 上验收提分（效果彻底稳定后再按需考虑 PLD 蒸馏回单模型）
