@@ -33,7 +33,7 @@ from lwh_isaaclab_tasks.assets.so101_constants import (
 )
 
 from . import mdp
-from .physx_utils import configure_physx_gpu_buffers
+from ..physx_utils import configure_physx_gpu_buffers
 
 # wrist 相机位姿（以 gripper 为 parent，已对齐真机腕部视角）
 wrist_camera_pos = (-0.01191, 0.0662, -0.02179)

@@ -82,6 +82,10 @@ def configure_sim_env_cfg(
 
     if hasattr(env_cfg, "sync_physx_gpu_buffers"):
         env_cfg.sync_physx_gpu_buffers()
+    else:
+        from lwh_isaaclab_tasks.tasks.physx_utils import configure_physx_gpu_buffers
+
+        configure_physx_gpu_buffers(env_cfg.sim.physx, env_cfg.scene.num_envs)
 
 
 def add_teleop_args(parser: argparse.ArgumentParser) -> None:
