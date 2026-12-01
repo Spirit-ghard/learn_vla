@@ -80,6 +80,9 @@ def configure_sim_env_cfg(
     if disable_timeout:
         env_cfg.terminations.time_out = None
 
+    if hasattr(env_cfg, "sync_physx_gpu_buffers"):
+        env_cfg.sync_physx_gpu_buffers()
+
 
 def add_teleop_args(parser: argparse.ArgumentParser) -> None:
     """为 teleop.py 和 record_hdf5.py 添加共用的仿真与遥操作参数。"""

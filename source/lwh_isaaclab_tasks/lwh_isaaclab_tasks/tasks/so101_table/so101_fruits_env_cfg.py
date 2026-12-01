@@ -33,6 +33,7 @@ from lwh_isaaclab_tasks.assets.so101_constants import (
 )
 
 from . import mdp
+from .physx_utils import configure_physx_gpu_buffers
 
 # wrist 相机位姿（以 gripper 为 parent，已对齐真机腕部视角）
 wrist_camera_pos = (-0.01191, 0.0662, -0.02179)
@@ -437,19 +438,8 @@ class LwhSO101FruitsEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.render_interval = 1
         self.sim.physx.bounce_threshold_velocity = 0.01
         self.sim.physx.friction_correlation_distance = 0.00625
-        # 单环境/小批量仿真缩小 PhysX GPU 预分配缓冲（默认按数千并行 RL 环境预留，会多占 ~1.8 GiB 显存）。
-        if self.scene.num_envs <= 4:
-            physx = self.sim.physx
-            physx.gpu_max_rigid_contact_count = 2**17
-            physx.gpu_max_rigid_patch_count = 2**15
-            physx.gpu_found_lost_pairs_capacity = 2**16
-            physx.gpu_found_lost_aggregate_pairs_capacity = 2**16
-            physx.gpu_total_aggregate_pairs_capacity = 2**16
-            physx.gpu_collision_stack_size = 2**22
-            physx.gpu_heap_capacity = 2**22
-            physx.gpu_temp_buffer_capacity = 2**20
-            physx.gpu_max_soft_body_contacts = 2**12
-            physx.gpu_max_particle_contacts = 2**12
+        # 按实际 num_envs 分档动态配置 PhysX GPU 预分配缓冲，避免小环境白占显存、大环境溢出。
+        self.sync_physx_gpu_buffers()
         self.sim.render.enable_translucency = True
 
         self.scene.ee_frame.visualizer_cfg.markers["frame"].scale = (0.05, 0.05, 0.05)
@@ -457,8 +447,13 @@ class LwhSO101FruitsEnvCfg(ManagerBasedRLEnvCfg):
         self.scene.robot.init_state.pos = (0.35, -0.55, 0.01)
         self.scene.robot.init_state.joint_pos = robot_initial_joint_pos
 
+    def sync_physx_gpu_buffers(self):
+        """根据当前 scene.num_envs 动态对齐 PhysX GPU 缓冲档位（parse_env_cfg 改写 num_envs 后需同步）。"""
+        return configure_physx_gpu_buffers(self.sim.physx, int(self.scene.num_envs))
+
     def use_teleop_device(self, teleop_device: str) -> None:
         """按设备填充动作空间；键盘走 IK，真实 SO101 Leader 走关节位置。"""
+        self.sync_physx_gpu_buffers()
         self.scene.robot.spawn.rigid_props.disable_gravity = True
         if teleop_device == "so101leader":
             self.actions.arm_action = mdp.JointPositionActionCfg(
