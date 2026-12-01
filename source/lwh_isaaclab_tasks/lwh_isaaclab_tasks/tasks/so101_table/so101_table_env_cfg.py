@@ -27,7 +27,7 @@ from lwh_isaaclab_tasks.assets.so101_constants import (
     SO101_LEADER_MOTOR_LIMITS,
 )
 
-from . import mdp
+from .. import mdp
 from ..physx_utils import configure_physx_gpu_buffers
 
 # wrist 相机位姿 以wrist为parent
