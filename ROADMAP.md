@@ -50,7 +50,7 @@
 - **采集约束**：
   1. 第一轮物体做 **XY 位置（`±0.04~0.06 m`，防重叠）+ 绕 Z 轴姿态（Yaw）轻微扰动**，两容器在各自目标区小幅扰动 `±0.02~0.03 m`；
   2. 正式录制前先对齐真机 `front`/`wrist` 相机大致视角，并用 SO101 Leader 实测物理抓取与摩擦参数，确保不打滑；
-  3. 录制使用 `--camera_mode triple`，同时把每帧的机器人关节角与全部 6 个道具 6D 位姿写入 HDF5；转换 LeRobotDataset v3 时仅保留 `front + wrist`（30 FPS）。
+  3. 录制优先使用 `--camera_mode triple`（多录一路 `overview` 全景便于 `view_hdf5_web.py` 排查与挑废片；若本机显存或帧率吃紧，可随时回退到 `--camera_mode dual` 仅录 `front + wrist`，需要全景视频时再靠 6D 位姿回放补渲染），同时把每帧的机器人关节角与全部 6 个道具 6D 位姿写入 HDF5；转换 LeRobotDataset v3 时仅保留 `front + wrist`（30 FPS）。
 
 ---
 
