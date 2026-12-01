@@ -7,11 +7,11 @@
 ```bash
 # 方式 1：按客户端传入的 --id 自动在 remote_infer_ckpt 下查找（推荐）
 /root/gpufree-data/lerobot05/bin/python \
-  /root/gpufree-data/lwh_robot_learning/remote_infer/serve_lerobot_policy.py
+  /root/gpufree-data/lwh_robot_learning/scripts/remote_infer/serve_lerobot_policy.py
 
 # 方式 2：服务端直接固定指定权重路径（忽略客户端 --id）
 /root/gpufree-data/lerobot05/bin/python \
-  /root/gpufree-data/lwh_robot_learning/remote_infer/serve_lerobot_policy.py \
+  /root/gpufree-data/lwh_robot_learning/scripts/remote_infer/serve_lerobot_policy.py \
   --policy_path /root/gpufree-data/remote_infer_ckpt/act_so101_table_30k
 ```
 
@@ -54,7 +54,7 @@ R/N 后不会自动继续推理，需要再次按 B。`--policy_path` 是服务�
 conda activate lerobot05
 cd /home/a/lwh_code/lwh_robot_learning
 
-python3 remote_infer/serve_lerobot_policy.py \
+python3 scripts/remote_infer/serve_lerobot_policy.py \
   --host 127.0.0.1 \
   --port 8080 \
   --fps 30
@@ -183,3 +183,27 @@ observation.images.wrist
 
 `overview` 只用于 Isaac Sim 窗口观察，不参与训练或策略推理。本流程只控制 IsaacLab
 中的仿真 SO101，不会连接或控制真实 follower。
+
+---
+
+## 显存与性能优化 Trick（适配 6 GB 笔记本显卡）
+
+在 6 GB 显存（如 RTX 3060 Laptop）上同时开多路 RTX 相机运行 IsaacLab 极易触发显存告警或掉帧。项目内已集成以下无损优化（不影响画质、相机视角与物理精度）：
+
+### 1. 按 `num_envs` 分档动态对齐 PhysX GPU 缓冲池（直省 ~1.5–1.8 GiB）
+- **原因**：IsaacLab 的默认 `PhysxCfg` 按**数千个并行 RL 环境**一次性预分配超大 GPU 碰撞/接触缓冲（例如 `gpu_found_lost_aggregate_pairs_capacity = 2**25`、`gpu_max_rigid_contact_count = 2**23`、`gpu_heap_capacity = 2**26`）。在单环境（`num_envs = 1`）采数据或策略推理时，99.9% 的预留空间全程为空，却白白吃掉约 **1.8 GiB 显存**。
+- **实现**：封装在 [physx_utils.py](source/lwh_isaaclab_tasks/lwh_isaaclab_tasks/tasks/physx_utils.py)，并在任务配置 `__post_init__` 与 `sim_helpers.configure_sim_env_cfg()` 中自动按实际 `num_envs` 分档生效：
+  - `tiny(1-4)`：接触/碰撞对缩至 `2**17` / `2**16`，堆栈 `4 MiB`（相对单桌面几百个接触点仍有百倍余量）；
+  - `small(5-16)` / `medium(17-64)`：按云端小/中批量无头并行仿真逐档放大，兼顾显存与防溢出；
+  - `large(65+)`：自动恢复 IsaacLab 原默认大缓冲量级，不影响大规模并行 RL。
+- **RTX 3060 6GB 实测对比（`triple` 三路 640×480 相机全开，无头模式）**：
+  - 优化前：Isaac 进程 **`4088 MiB`**（加上桌面/IDE 总占用逼近 `5.6~5.9 / 6.1 GiB`）
+  - 优化后：Isaac 进程 **`2168~2598 MiB`**（**立省 ~1.5–1.8 GiB**，步进速度从 `35.7 FPS` 提升至 `37.5 FPS`，全程零 PhysX 缓冲溢出告警）
+
+### 2. 低显存 5 项 Reset 域随机化（DR）
+- 封装在 [dr_utils.py](source/lwh_isaaclab_tasks/lwh_isaaclab_tasks/tasks/dr_utils.py)，仅在 episode `reset` 时修改已有 USD / PhysX 标量属性（`DomeLight` + 单盏 `DistantLight`、哑光中深灰桌面无贴图调色、相机局部 Transform 微扰、材质亮度/粗糙度微扰、刚体质量与摩擦），**不在 60 Hz `step()` 中做重操作，不动态创建/删除 Prim，不加载 4K HDRI/贴图**。
+- 首次读取基准值并缓存，避免多次 `reset` 累积漂移；可通过 `--no_dr` 一键关闭做消融对照。
+
+### 3. 渲染间隔与相机通道裁剪
+- 遥操作、录制与推理默认 `render_interval = 2`（60 Hz 物理步进、30 Hz 相机渲染，与 30 FPS 数据集和策略频率一致）。
+- 训练与推理仅使用 `front + wrist`；录制时若显存或帧率吃紧，可从 `--camera_mode triple` 切回 `--camera_mode dual`（省去 `overview` 传感器渲染，约再省 ~100 MiB 且步进帧率提升约 20%）。

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""将 scripts/record_hdf5.py 录制的 HDF5 数据转换为 LeRobotDataset v3。"""
+"""将 scripts/record_hdf5.py 录制的单个或多个 HDF5 数据合并转换为 LeRobotDataset v3。"""
 
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import shutil
 from pathlib import Path
@@ -13,19 +14,31 @@ import h5py
 import numpy as np
 
 
-DEFAULT_TASK_DESCRIPTION = "Move the rod into the placement tray."
+DEFAULT_TABLE_TASK_DESCRIPTION = "Move the rod into the placement tray."
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="将 HDF5 录制数据转换为 LeRobotDataset v3（请在 LeRobot 环境中运行）。"
+        description="将一个或多个 HDF5 录制文件转换为 LeRobotDataset v3（请在 LeRobot 环境中运行）。"
     )
-    parser.add_argument("--input", type=Path, required=True, help="输入 HDF5 文件。")
-    parser.add_argument("--repo_id", default="lwh/so101_table", help="LeRobot 数据集 repo_id。")
+    parser.add_argument(
+        "--input",
+        type=Path,
+        nargs="+",
+        required=True,
+        help="输入 HDF5 文件（可传多个文件合并为同一个多任务数据集，如 --input a.hdf5 b.hdf5）。",
+    )
+    parser.add_argument("--repo_id", default="lwh/so101_fruits", help="LeRobot 数据集 repo_id。")
     parser.add_argument("--output_dir", type=Path, default=None, help="输出目录，不填则使用 LeRobot 默认缓存目录。")
     parser.add_argument("--fps", type=int, default=None, help="目标帧率，默认读取 HDF5 metadata。")
     parser.add_argument("--robot_type", default=None, help="robot_type，默认读取 HDF5 metadata。")
-    parser.add_argument("--task_description", default=DEFAULT_TASK_DESCRIPTION, help="写入帧中的任务描述文本。")
+    parser.add_argument(
+        "--task_description",
+        "--prompt",
+        dest="task_description",
+        default=None,
+        help="可选：显式覆盖所有 episode 的语言指令；不填则自动读取每个 episode 录制时保存的 task_description。",
+    )
     parser.add_argument(
         "--camera_keys",
         default=None,
@@ -35,16 +48,26 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--include_invalid", action="store_true", help="包含标记为 invalid 的 episode。")
     parser.add_argument("--skip_first_frames", type=int, default=5, help="每个 episode 开头跳过的帧数。")
     parser.add_argument("--action_key", default="action", help="作为 LeRobot action 的 HDF5 数据集路径。")
-    parser.add_argument("--image_format", default="image", choices=["video", "image"], help="图像保存格式。")
+    parser.add_argument("--image_format", default="video", choices=["video", "image"], help="图像保存格式（默认 video 省空间）。")
     parser.add_argument("--image_writer_threads", type=int, default=4, help="图像写入线程数。")
     parser.add_argument("--overwrite", action="store_true", help="覆盖已存在的 --output_dir。")
-    parser.add_argument("--dry_run", action="store_true", help="仅检查 HDF5 结构并打印 features，不执行转换。")
+    parser.add_argument("--dry_run", action="store_true", help="仅检查 HDF5 结构、每条指令统计与 features，不执行转换。")
 
     args = parser.parse_args()
-    args.input = args.input.expanduser().resolve()
+    args.input = [path.expanduser().resolve() for path in args.input]
     if args.output_dir is not None:
         args.output_dir = args.output_dir.expanduser().resolve()
+    if args.task_description is not None:
+        args.task_description = args.task_description.strip() or None
     return args
+
+
+def _decode_attr(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8").strip()
+    return str(value).strip()
 
 
 def read_metadata_list(h5_file: h5py.File, key: str) -> list[str]:
@@ -79,6 +102,32 @@ def selected_episode_groups(h5_file: h5py.File, args: argparse.Namespace) -> lis
             continue
         selected.append((name, group))
     return selected
+
+
+def resolve_episode_task_description(
+    h5_path: Path,
+    h5_file: h5py.File,
+    episode_name: str,
+    group: h5py.Group,
+    cli_override: str | None,
+) -> str:
+    """解析单条 episode 的自然语言指令（优先级：CLI 覆盖 > episode 属性 > 文件 metadata > 旧单杆默认值）。"""
+    if cli_override:
+        return cli_override
+    if prompt := _decode_attr(group.attrs.get("task_description")):
+        return prompt
+    if "metadata" in h5_file:
+        if prompt := _decode_attr(h5_file["metadata"].attrs.get("task_description")):
+            return prompt
+    gym_task = _decode_attr(group.attrs.get("task")) or (
+        _decode_attr(h5_file["metadata"].attrs.get("task")) if "metadata" in h5_file else ""
+    )
+    if gym_task == "Lwh-SO101-Table-v0":
+        return DEFAULT_TABLE_TASK_DESCRIPTION
+    raise ValueError(
+        f"文件 {h5_path.name} 的 {episode_name} 缺少 task_description 语言指令！"
+        "请在录制时传入 --prompt，或在转换单文件时显式传入 --task_description。"
+    )
 
 
 def read_camera_keys(h5_file: h5py.File, args: argparse.Namespace, first_episode: h5py.Group) -> list[str]:
@@ -120,58 +169,89 @@ def build_features(
 
 
 def inspect_hdf5(args: argparse.Namespace) -> dict[str, Any]:
-    with h5py.File(args.input, "r") as h5_file:
-        groups = selected_episode_groups(h5_file, args)
-        if not groups:
-            raise ValueError("没有符合条件的 episode 可供转换。")
+    features: dict[str, dict[str, Any]] | None = None
+    camera_keys: list[str] | None = None
+    fps: int | None = None
+    robot_type: str | None = None
+    episode_summaries: list[dict[str, Any]] = []
+    task_counts: Counter[str] = Counter()
 
-        first_name, first_episode = groups[0]
-        idx = args.skip_first_frames
-        state_sample = np.asarray(first_episode["observation/state"][idx], dtype=np.float32)
-        action_sample = np.asarray(first_episode[args.action_key][idx], dtype=np.float32)
-        camera_keys = read_camera_keys(h5_file, args, first_episode)
-        camera_samples = {
-            key: np.asarray(first_episode[f"observation/images/{key}"][idx]) for key in camera_keys
-        }
-        joint_names = read_metadata_list(h5_file, "joint_names")
+    for h5_path in args.input:
+        if not h5_path.exists():
+            raise FileNotFoundError(f"输入 HDF5 不存在：{h5_path}")
+        with h5py.File(h5_path, "r") as h5_file:
+            groups = selected_episode_groups(h5_file, args)
+            if not groups:
+                continue
 
-        meta_attrs = h5_file["metadata"].attrs if "metadata" in h5_file else {}
-        fps = args.fps or int(meta_attrs.get("fps", 30))
-        robot_type = args.robot_type or str(meta_attrs.get("robot_type", "so101_follower"))
-
-        features = build_features(
-            state_sample=state_sample,
-            action_sample=action_sample,
-            camera_samples=camera_samples,
-            joint_names=joint_names,
-            use_videos=(args.image_format == "video"),
-        )
-        episode_summaries = [
-            {
-                "name": name,
-                "success": bool(group.attrs.get("success", False)),
-                "valid": bool(group.attrs.get("valid", True)),
-                "num_samples": int(group.attrs.get("num_samples", group["action"].shape[0])),
-                "converted_frames": int(group.attrs.get("num_samples", group["action"].shape[0]))
-                - args.skip_first_frames,
+            _, first_episode = groups[0]
+            idx = args.skip_first_frames
+            state_sample = np.asarray(first_episode["observation/state"][idx], dtype=np.float32)
+            action_sample = np.asarray(first_episode[args.action_key][idx], dtype=np.float32)
+            file_camera_keys = read_camera_keys(h5_file, args, first_episode)
+            camera_samples = {
+                key: np.asarray(first_episode[f"observation/images/{key}"][idx]) for key in file_camera_keys
             }
-            for name, group in groups
-        ]
-        return {
-            "input": str(args.input),
-            "first_episode": first_name,
-            "repo_id": args.repo_id,
-            "output_dir": str(args.output_dir) if args.output_dir is not None else None,
-            "fps": fps,
-            "robot_type": robot_type,
-            "task_description": args.task_description,
-            "camera_keys": camera_keys,
-            "action_key": args.action_key,
-            "skip_first_frames": args.skip_first_frames,
-            "image_format": args.image_format,
-            "features": features,
-            "episodes": episode_summaries,
-        }
+            joint_names = read_metadata_list(h5_file, "joint_names")
+            meta_attrs = h5_file["metadata"].attrs if "metadata" in h5_file else {}
+            file_fps = args.fps or int(meta_attrs.get("fps", 30))
+            file_robot_type = args.robot_type or str(meta_attrs.get("robot_type", "so101_follower"))
+
+            file_features = build_features(
+                state_sample=state_sample,
+                action_sample=action_sample,
+                camera_samples=camera_samples,
+                joint_names=joint_names,
+                use_videos=(args.image_format == "video"),
+            )
+
+            if features is None:
+                features = file_features
+                camera_keys = file_camera_keys
+                fps = file_fps
+                robot_type = file_robot_type
+            else:
+                if file_camera_keys != camera_keys:
+                    raise ValueError(f"相机列表不一致：{h5_path.name} 为 {file_camera_keys}，期望 {camera_keys}")
+                if file_features != features:
+                    raise ValueError(f"数据结构不一致：{h5_path.name} 的 features 与首个文件不匹配")
+                if file_fps != fps:
+                    raise ValueError(f"帧率不一致：{h5_path.name} 为 {file_fps}，期望 {fps}")
+
+            for name, group in groups:
+                prompt = resolve_episode_task_description(h5_path, h5_file, name, group, args.task_description)
+                num_samples = int(group.attrs.get("num_samples", group["action"].shape[0]))
+                task_counts[prompt] += 1
+                episode_summaries.append(
+                    {
+                        "source_file": h5_path.name,
+                        "name": name,
+                        "task_description": prompt,
+                        "success": bool(group.attrs.get("success", False)),
+                        "valid": bool(group.attrs.get("valid", True)),
+                        "num_samples": num_samples,
+                        "converted_frames": num_samples - args.skip_first_frames,
+                    }
+                )
+
+    if features is None or not episode_summaries:
+        raise ValueError("没有符合条件的 episode 可供转换。")
+
+    return {
+        "inputs": [str(path) for path in args.input],
+        "repo_id": args.repo_id,
+        "output_dir": str(args.output_dir) if args.output_dir is not None else None,
+        "fps": fps,
+        "robot_type": robot_type,
+        "camera_keys": camera_keys,
+        "action_key": args.action_key,
+        "skip_first_frames": args.skip_first_frames,
+        "image_format": args.image_format,
+        "total_episodes": len(episode_summaries),
+        "task_counts": dict(task_counts),
+        "features": features,
+        "episodes": episode_summaries,
+    }
 
 
 def convert(args: argparse.Namespace, info: dict[str, Any]) -> dict[str, Any]:
@@ -195,25 +275,30 @@ def convert(args: argparse.Namespace, info: dict[str, Any]) -> dict[str, Any]:
     converted_episodes = 0
     converted_frames = 0
     try:
-        with h5py.File(args.input, "r") as h5_file:
-            for name, group in selected_episode_groups(h5_file, args):
-                num_samples = int(group.attrs.get("num_samples", group["action"].shape[0]))
-                action_dataset = group[args.action_key]
-                for i in range(args.skip_first_frames, num_samples):
-                    frame = {
-                        "observation.state": np.asarray(group["observation/state"][i], dtype=np.float32),
-                        "action": np.asarray(action_dataset[i], dtype=np.float32),
-                        "task": args.task_description,
-                    }
-                    for camera_key in info["camera_keys"]:
-                        frame[f"observation.images.{camera_key}"] = np.asarray(
-                            group[f"observation/images/{camera_key}"][i]
-                        )
-                    dataset.add_frame(frame)
-                    converted_frames += 1
-                dataset.save_episode()
-                converted_episodes += 1
-                print(f"[转换] 已保存 {name}（{num_samples - args.skip_first_frames} 帧）", flush=True)
+        for h5_path in args.input:
+            with h5py.File(h5_path, "r") as h5_file:
+                for name, group in selected_episode_groups(h5_file, args):
+                    prompt = resolve_episode_task_description(h5_path, h5_file, name, group, args.task_description)
+                    num_samples = int(group.attrs.get("num_samples", group["action"].shape[0]))
+                    action_dataset = group[args.action_key]
+                    for i in range(args.skip_first_frames, num_samples):
+                        frame = {
+                            "observation.state": np.asarray(group["observation/state"][i], dtype=np.float32),
+                            "action": np.asarray(action_dataset[i], dtype=np.float32),
+                            "task": prompt,
+                        }
+                        for camera_key in info["camera_keys"]:
+                            frame[f"observation.images.{camera_key}"] = np.asarray(
+                                group[f"observation/images/{camera_key}"][i]
+                            )
+                        dataset.add_frame(frame)
+                        converted_frames += 1
+                    dataset.save_episode()
+                    converted_episodes += 1
+                    print(
+                        f"[转换] 已保存 {h5_path.name}:{name}（{num_samples - args.skip_first_frames} 帧 | task={prompt!r}）",
+                        flush=True,
+                    )
     finally:
         dataset.finalize()
 
@@ -223,6 +308,7 @@ def convert(args: argparse.Namespace, info: dict[str, Any]) -> dict[str, Any]:
         "root": str(dataset.root),
         "episodes": converted_episodes,
         "frames": converted_frames,
+        "task_counts": info["task_counts"],
         "features": info["features"],
     }
 

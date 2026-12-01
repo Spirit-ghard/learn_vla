@@ -44,6 +44,13 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="录制 LWH IsaacLab 遥操作数据到 HDF5。")
     add_teleop_args(parser)
     parser.add_argument(
+        "--prompt",
+        "--task_description",
+        dest="task_description",
+        default=None,
+        help="写入每条 episode 的自然语言任务指令（供 SmolVLA 训练使用，例如：\"Pick up the banana and place it on the plate.\"）。",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -64,6 +71,10 @@ def parse_args() -> argparse.Namespace:
 
     task_alias = args.task.strip().lower()
     args.task = resolve_task_name(args.task)
+    if args.task_description is not None:
+        args.task_description = args.task_description.strip() or None
+    if args.task_description is None and args.task == "Lwh-SO101-Table-v0":
+        args.task_description = "Move the rod into the placement tray."
     if args.output is None:
         args.output = (
             PROJECT_ROOT / "datasets/hdf5/lwh_so101_fruits.hdf5"
@@ -118,6 +129,7 @@ class HDF5TeleopRecorder:
         path: Path,
         *,
         task: str,
+        task_description: str | None = None,
         fps: int,
         joint_names: list[str],
         camera_keys: list[str],
@@ -137,6 +149,7 @@ class HDF5TeleopRecorder:
 
         self.path = path
         self.task = task
+        self.task_description = task_description or ""
         self.fps = fps
         self.joint_names = joint_names
         self.camera_keys = camera_keys
@@ -178,6 +191,8 @@ class HDF5TeleopRecorder:
         meta = self._metadata_group
         meta.attrs["format"] = "lwh_isaaclab_hdf5_v1"
         meta.attrs["task"] = self.task
+        if self.task_description:
+            meta.attrs["task_description"] = self.task_description
         meta.attrs["fps"] = int(self.fps)
         meta.attrs["action_dim"] = int(self.action_dim)
         meta.attrs["teleop_device"] = self.teleop_device
@@ -190,6 +205,7 @@ class HDF5TeleopRecorder:
         self._data_group.attrs["env_args"] = json.dumps(
             {
                 "task": self.task,
+                "task_description": self.task_description,
                 "type": "lwh_isaaclab_hdf5_v1",
                 "fps": int(self.fps),
                 "camera_keys": self.camera_keys,
@@ -201,13 +217,22 @@ class HDF5TeleopRecorder:
         )
         self._data_group.attrs.setdefault("total", 0)
 
-    def begin_episode(self, initial_state: dict[str, Any]) -> int:
+    def begin_episode(
+        self,
+        initial_state: dict[str, Any],
+        *,
+        container_poses: dict[str, list[float]] | None = None,
+    ) -> int:
         episode_index = self._next_episode_index
         group = self._data_group.create_group(f"demo_{episode_index}")
         self._episodes_group[f"{episode_index:06d}"] = group
 
         group.attrs["episode_index"] = int(episode_index)
         group.attrs["task"] = self.task
+        if self.task_description:
+            group.attrs["task_description"] = self.task_description
+        if container_poses:
+            group.attrs["container_poses"] = json.dumps(container_poses, ensure_ascii=False)
         group.attrs["teleop_device"] = self.teleop_device
         group.attrs["success"] = False
         group.attrs["valid"] = False
@@ -422,6 +447,7 @@ def main() -> None:
         recorder = HDF5TeleopRecorder(
             args_cli.output,
             task=args_cli.task,
+            task_description=args_cli.task_description,
             fps=30,
             joint_names=list(env.scene["robot"].joint_names),
             camera_keys=camera_keys,
@@ -437,9 +463,24 @@ def main() -> None:
         )
         print(
             f"[录制] 已就绪：output={args_cli.output} device={args_cli.teleop_device} "
-            f"cameras={camera_keys} training_cameras={training_camera_keys}",
+            f"cameras={camera_keys} training_cameras={training_camera_keys} "
+            f"prompt={args_cli.task_description!r}",
             flush=True,
         )
+        if not args_cli.task_description:
+            print(
+                "[警告] 未传入 --prompt / --task_description！若用于 SmolVLA 多任务训练，请传具体英文指令，"
+                "例如：--prompt \"Pick up the banana and place it on the plate.\"",
+                flush=True,
+            )
+
+        def snapshot_container_poses() -> dict[str, list[float]]:
+            poses: dict[str, list[float]] = {}
+            for name in ("plate", "bowl"):
+                cfg = getattr(env.scene.cfg, name, None)
+                if cfg is not None and hasattr(cfg, "init_state"):
+                    poses[name] = [float(v) for v in (*cfg.init_state.pos, *cfg.init_state.rot)]
+            return poses
 
         rate_limiter = RateLimiter(simulation_app, 60.0)
         while simulation_app.is_running() and not interrupted:
@@ -447,7 +488,10 @@ def main() -> None:
             with torch.inference_mode():
                 action = teleop.advance()
                 if teleop.started and not was_started and not recorder.is_recording:
-                    episode_index = recorder.begin_episode(env.scene.get_state(is_relative=True))
+                    episode_index = recorder.begin_episode(
+                        env.scene.get_state(is_relative=True),
+                        container_poses=snapshot_container_poses(),
+                    )
                     print(f"[录制] 开始 episode {episode_index}", flush=True)
                 was_started = teleop.started
 
