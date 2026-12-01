@@ -56,7 +56,7 @@
 
 ## 四、Exp 2 实施细节：纯推理端 `paint_study` 视觉擦除
 
-> 复用 `/home/sdcdk/lwh_code/paint_study`（`paint.py` 中的 `VisualPreprocessor`：首帧百炼 Qwen3.5 grounding + SAM2.1-tiny 分割 + 阴影估计 + `big-lama.pt` 逼真桌面补全；后续帧仅跑常驻 SAM2.1-tiny 视频跟踪 + `motion_guard` + 背景合成）。
+> 通过 Git Submodule 复用 [paint_study](https://github.com/Spirit-ghard/paint_study.git)（位于 `scripts/remote_infer/paint_study`，`paint.py` 中的 `VisualPreprocessor`：首帧百炼 Qwen3.5 grounding + SAM2.1-tiny 分割 + 阴影估计 + `big-lama.pt` 逼真桌面补全；后续帧仅跑常驻 SAM2.1-tiny 视频跟踪 + `motion_guard` + 背景合成）。
 
 1. **训练不动，仅推理挂载（Zero-shot Trick）**：由于 `big-lama.pt` 补全的是自然真实感桌面而非纯黑掩码，直接复用 **Exp 1 训练好的同一份 `SmolVLA` 权重**，在推理时开关擦除即可对比 Exp 1 vs Exp 2。
 2. **双相机策略**：仅擦除固定视角的 **`front`** 相机；随夹爪运动的 **`wrist`** 相机直接透传原图（避免破坏固定背景假设触发 `SceneChangedError`）。

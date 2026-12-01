@@ -1,0 +1,3 @@
+[submodule "scripts/remote_infer/paint_study"]
+	path = scripts/remote_infer/paint_study
+	url = https://github.com/Spirit-ghard/paint_study.git
