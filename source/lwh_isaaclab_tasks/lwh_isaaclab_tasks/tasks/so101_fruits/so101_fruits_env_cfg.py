@@ -56,17 +56,19 @@ robot_initial_joint_pos = {joint: 0.0 for joint in SO101_JOINT_NAMES}
 # 桌面上表面高度
 table_top_z = 0.04
 
-# 4 个抓取物体（均位于机器人左侧可达区，完全避开机械臂中轴线遮挡）
+# 4 个抓取物体初始位姿（按 UI 实调位置与朝向对齐）
 GRASP_OBJECT_NAMES = ("banana", "strawberry", "orange", "starfruit")
-banana_init_pos = (0.13, -0.42, table_top_z + 0.002)
-strawberry_init_pos = (0.15, -0.25, table_top_z + 0.002)
-orange_init_pos = (0.25, -0.44, table_top_z + 0.002)
-starfruit_init_pos = (0.21, -0.31, table_top_z + 0.002)
+banana_init_pos = (0.148, -0.395, table_top_z + 0.002)
+banana_init_rot_xyz_deg = (0.0, 0.0, 36.554)
+strawberry_init_pos = (0.420, -0.305, table_top_z + 0.002)
+orange_init_pos = (0.25, -0.35741, table_top_z + 0.002)
+starfruit_init_pos = (0.33634, -0.31, table_top_z + 0.002)
+grasp_object_yaw_jitter_rad = math.radians(20.0)
 
-# 2 个纯色塑料碗（红色 + 蓝色，8.8 cm × 4.2 cm 实拍同款比例，位于右侧可达区）
+# 2 个纯色塑料碗（红色 + 蓝色，8.8 cm × 4.2 cm 实拍同款比例）
 CONTAINER_CENTERS_XY = {
     "red_bowl": (0.50, -0.40),
-    "blue_bowl": (0.50, -0.27),
+    "blue_bowl": (0.54, -0.503),
 }
 
 
@@ -232,7 +234,10 @@ class LwhSO101FruitsSceneCfg(InteractiveSceneCfg):
     # 1. 香蕉（黄长条弧形，缩放到约 12.8 cm 适配 SO101 夹爪）
     banana: RigidObjectCfg = RigidObjectCfg(
         prim_path="{ENV_REGEX_NS}/Banana",
-        init_state=RigidObjectCfg.InitialStateCfg(pos=banana_init_pos, rot=(1.0, 0.0, 0.0, 0.0)),
+        init_state=RigidObjectCfg.InitialStateCfg(
+            pos=banana_init_pos,
+            rot=quat_from_euler_xyz_deg(banana_init_rot_xyz_deg),
+        ),
         spawn=sim_utils.UsdFileCfg(
             usd_path=prop_usd_path("banana"),
             scale=(0.60, 0.60, 0.60),
@@ -348,7 +353,11 @@ class LwhSO101FruitsEventCfg:
         func=mdp.reset_root_state_uniform,
         mode="reset",
         params={
-            "pose_range": {"x": (-0.02, 0.02), "y": (-0.02, 0.02), "yaw": (-0.5, 0.5)},
+            "pose_range": {
+                "x": (-0.02, 0.02),
+                "y": (-0.02, 0.02),
+                "yaw": (-grasp_object_yaw_jitter_rad, grasp_object_yaw_jitter_rad),
+            },
             "velocity_range": {},
             "asset_cfg": SceneEntityCfg("banana"),
         },
@@ -357,7 +366,11 @@ class LwhSO101FruitsEventCfg:
         func=mdp.reset_root_state_uniform,
         mode="reset",
         params={
-            "pose_range": {"x": (-0.02, 0.02), "y": (-0.02, 0.02), "yaw": (-3.14, 3.14)},
+            "pose_range": {
+                "x": (-0.02, 0.02),
+                "y": (-0.02, 0.02),
+                "yaw": (-grasp_object_yaw_jitter_rad, grasp_object_yaw_jitter_rad),
+            },
             "velocity_range": {},
             "asset_cfg": SceneEntityCfg("strawberry"),
         },
@@ -366,7 +379,11 @@ class LwhSO101FruitsEventCfg:
         func=mdp.reset_root_state_uniform,
         mode="reset",
         params={
-            "pose_range": {"x": (-0.02, 0.02), "y": (-0.02, 0.02), "yaw": (-3.14, 3.14)},
+            "pose_range": {
+                "x": (-0.02, 0.02),
+                "y": (-0.02, 0.02),
+                "yaw": (-grasp_object_yaw_jitter_rad, grasp_object_yaw_jitter_rad),
+            },
             "velocity_range": {},
             "asset_cfg": SceneEntityCfg("orange"),
         },
@@ -375,7 +392,11 @@ class LwhSO101FruitsEventCfg:
         func=mdp.reset_root_state_uniform,
         mode="reset",
         params={
-            "pose_range": {"x": (-0.02, 0.02), "y": (-0.02, 0.02), "yaw": (-3.14, 3.14)},
+            "pose_range": {
+                "x": (-0.02, 0.02),
+                "y": (-0.02, 0.02),
+                "yaw": (-grasp_object_yaw_jitter_rad, grasp_object_yaw_jitter_rad),
+            },
             "velocity_range": {},
             "asset_cfg": SceneEntityCfg("starfruit"),
         },

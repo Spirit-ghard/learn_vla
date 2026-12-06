@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import runpy
 import shutil
@@ -23,6 +24,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_POLICY_ID = "act_so101_table_30k"
 DEFAULT_TASK_DESCRIPTION = "Move the rod into the placement tray."
 DEFAULT_REMOTE_CONFIG_PATH = PROJECT_ROOT / "configs/remote_policy_server_config.py"
+SMOLVLA_DEFAULT_RENAME_MAP = {
+    "observation.images.front": "observation.images.camera1",
+    "observation.images.wrist": "observation.images.camera2",
+}
 
 ensure_isaac_runtime()
 
@@ -70,9 +75,9 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="可选：显式指定完整 checkpoint 路径（设置后覆盖 --id）。",
     )
-    parser.add_argument("--policy_type", default="act", help="LeRobot 策略类型（服务端也会自动从 config.json 读取）。")
+    parser.add_argument("--policy_type", default=None, help="LeRobot 策略类型（留空时按模型 ID 自动识别 smolvla / act）。")
     parser.add_argument("--policy_device", default=remote_config.get("policy_device", "cuda"), help="服务端推理设备。")
-    parser.add_argument("--actions_per_chunk", type=int, default=60, help="每次推理返回的动作数。")
+    parser.add_argument("--actions_per_chunk", type=int, default=None, help="每次推理返回的动作数（默认 smolvla=50，act=60）。")
     parser.add_argument("--chunk_size_threshold", type=float, default=0.65, help="队列低于该比例时预取下一块。")
     parser.add_argument(
         "--aggregate_fn_name",
@@ -85,8 +90,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--camera_mode", default="dual", choices=["dual", "triple"], help="策略使用 front+wrist；triple 额外保留 overview。")
     parser.add_argument("--ground_mode", default="off", choices=["off", "on"], help="是否启用大地面。")
     parser.add_argument("--render_interval", type=int, default=2, help="每次渲染对应的物理步数。")
-    parser.add_argument("--max_action_delta", type=float, default=0.05, help="单步最大关节目标变化（rad），0 表示关闭。")
-    parser.add_argument("--task_description", default=DEFAULT_TASK_DESCRIPTION, help="发送给策略的任务文本。")
+    parser.add_argument("--max_action_delta", type=float, default=0.25, help="单步最大关节目标变化（rad），0 表示关闭。")
+    parser.add_argument(
+        "--task_description",
+        "--prompt",
+        dest="task_description",
+        default=DEFAULT_TASK_DESCRIPTION,
+        help="发送给策略的任务文本（与训练时英文指令保持一致）。",
+    )
+    parser.add_argument(
+        "--rename_map",
+        default=None,
+        help='可选：JSON 格式的观测特征重命名映射（如 SmolVLA 需传 \'{"observation.images.front": "observation.images.camera1", "observation.images.wrist": "observation.images.camera2"}\'）。',
+    )
+    parser.add_argument("--no_dr", action="store_true", help="关闭仿真 reset 域随机化（用于无 DR 对照验收）。")
     parser.add_argument("--max_steps", type=int, default=0, help="最大仿真步数，0 表示持续运行。")
     parser.add_argument("--log_interval", type=int, default=60, help="状态日志间隔（仿真步）。")
     AppLauncher.add_app_launcher_args(parser)
@@ -102,6 +119,21 @@ def parse_args() -> argparse.Namespace:
     if args.num_envs != 1:
         parser.error("异步策略客户端目前只支持 --num_envs 1。")
     args.policy_target = args.policy_path or args.policy_id
+    if args.policy_type is None:
+        args.policy_type = "smolvla" if "smolvla" in str(args.policy_target).lower() else "act"
+    if args.actions_per_chunk is None:
+        args.actions_per_chunk = 50 if args.policy_type == "smolvla" else 60
+    if args.rename_map is not None:
+        parsed_rename_map = json.loads(args.rename_map)
+        if not isinstance(parsed_rename_map, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in parsed_rename_map.items()
+        ):
+            parser.error("--rename_map 必须是字符串到字符串的 JSON 对象。")
+        args.rename_map = parsed_rename_map
+    elif args.policy_type == "smolvla":
+        args.rename_map = dict(SMOLVLA_DEFAULT_RENAME_MAP)
+    else:
+        args.rename_map = {}
     args.enable_cameras = True
     return args
 
@@ -372,6 +404,7 @@ def main() -> None:
             camera_mode=args_cli.camera_mode,
             ground_mode=args_cli.ground_mode,
             render_interval=args_cli.render_interval,
+            enable_dr=not args_cli.no_dr,
         )
 
         env = gym.make(args_cli.task, cfg=env_cfg).unwrapped
@@ -389,6 +422,7 @@ def main() -> None:
             timeout_s=args_cli.timeout_s,
             joint_names=list(SO101_JOINT_NAMES),
             image_shape=tuple(front.shape),
+            rename_map=args_cli.rename_map,
         )
         print("[策略客户端] 正在加载策略模型", flush=True)
         client.start()
@@ -407,11 +441,20 @@ def main() -> None:
         episode_steps = 0
         episode_started_at = time.perf_counter()
 
+        if "fruits" in args_cli.task.lower() and args_cli.task_description == DEFAULT_TASK_DESCRIPTION:
+            print(
+                f"[警告] 当前为 fruits 场景，但未传入 --prompt，正使用默认旧单杆指令：{args_cli.task_description!r}！"
+                " SmolVLA 会显著退化，请传与训练一致的 --prompt。",
+                flush=True,
+            )
+
         print(
             f"[策略客户端] 已就绪，等待按 B 开始：任务={args_cli.task} "
+            f"指令={args_cli.task_description!r} "
             f"服务地址={server_address} 控制频率={control_hz:.1f}Hz "
             f"策略频率={control_hz / policy_interval_steps:.1f}Hz "
-            f"每块动作数={args_cli.actions_per_chunk} 预取阈值={args_cli.chunk_size_threshold:.2f}",
+            f"每块动作数={args_cli.actions_per_chunk} 预取阈值={args_cli.chunk_size_threshold:.2f} "
+            f"单步限幅={args_cli.max_action_delta:.2f}rad",
             flush=True,
         )
 

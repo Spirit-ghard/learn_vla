@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import pickle
 from collections.abc import Iterator
 from concurrent import futures
@@ -22,8 +23,24 @@ import grpc
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parents[1]
 CLOUD_CKPT_DIR = Path("/root/gpufree-data/remote_infer_ckpt")
+CLOUD_HF_CACHE_DIR = Path("/root/gpufree-data/hf_cache")
 LOCAL_CKPT_DIR = SCRIPT_DIR / "checkpoints"
 DEFAULT_CKPT_DIR = CLOUD_CKPT_DIR if CLOUD_CKPT_DIR.exists() else LOCAL_CKPT_DIR
+SMOLVLA_DEFAULT_RENAME_MAP = {
+    "observation.images.front": "observation.images.camera1",
+    "observation.images.wrist": "observation.images.camera2",
+}
+
+
+def configure_cloud_hf_env() -> None:
+    """在云端存在离线 HF 缓存时自动清理代理并启用离线缓存。"""
+    if not CLOUD_HF_CACHE_DIR.is_dir():
+        return
+    for key in ("ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"):
+        os.environ.pop(key, None)
+    os.environ.setdefault("HF_HOME", str(CLOUD_HF_CACHE_DIR))
+    os.environ.setdefault("HUGGINGFACE_HUB_CACHE", str(CLOUD_HF_CACHE_DIR / "hub"))
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 
 def parse_args() -> argparse.Namespace:
@@ -110,8 +127,48 @@ def receive_bytes_in_chunks(request_iterator: Iterator) -> bytes:
     raise ValueError("观测流在 TRANSFER_END 之前结束。")
 
 
+def prepare_smolvla_observation(
+    raw_observation: dict,
+    *,
+    lerobot_features: dict[str, dict],
+    rename_map: dict[str, str],
+) -> dict:
+    """按训练一致的格式构造 SmolVLA 观测：保留原始分辨率，不填充 empty_cameras。"""
+    import numpy as np
+    import torch
+
+    state_names = lerobot_features["observation.state"]["names"]
+    state_values = [float(raw_observation[name]) for name in state_names]
+    observation: dict = {
+        "observation.state": torch.tensor([state_values], dtype=torch.float32),
+    }
+
+    for src_key, feature in lerobot_features.items():
+        if feature.get("dtype") not in ("image", "video"):
+            continue
+        short_key = src_key.removeprefix("observation.images.")
+        raw_img = raw_observation.get(short_key)
+        if raw_img is None:
+            raw_img = raw_observation.get(src_key)
+        if raw_img is None:
+            continue
+        arr = np.asarray(raw_img)
+        if arr.ndim == 3 and arr.shape[-1] in (1, 3, 4):
+            arr = np.transpose(arr[..., :3], (2, 0, 1))
+        tensor = torch.from_numpy(np.ascontiguousarray(arr)).to(dtype=torch.float32)
+        if tensor.max().item() > 1.0:
+            tensor = tensor / 255.0
+        dst_key = rename_map.get(src_key, src_key)
+        observation[dst_key] = tensor.unsqueeze(0)
+
+    if "task" in raw_observation:
+        observation["task"] = raw_observation["task"]
+    return observation
+
+
 def create_policy_server(config, *, ckpt_dir: Path, fixed_policy_path: Path | None):
     """包装官方 PolicyServer，支持服务端按 ID / 固定路径解析 checkpoint 及跨版本传输。"""
+    import torch
     import lerobot.async_inference.policy_server as policy_server_module
     from lerobot.async_inference.helpers import RemotePolicyConfig, TimedObservation
     from lerobot.async_inference.policy_server import PolicyServer
@@ -123,6 +180,28 @@ def create_policy_server(config, *, ckpt_dir: Path, fixed_policy_path: Path | No
         policy_server_module.Path = Path
 
     class Adapter(PolicyServer):
+        def _predict_action_chunk(self, observation_t: TimedObservation):
+            if getattr(self, "policy_type", None) != "smolvla":
+                return super()._predict_action_chunk(observation_t)
+
+            observation = prepare_smolvla_observation(
+                observation_t.get_observation(),
+                lerobot_features=self.lerobot_features,
+                rename_map=dict(self.rename_map or {}),
+            )
+            observation = self.preprocessor(observation)
+            self.last_processed_obs = observation_t
+            action_tensor = self._get_action_chunk(observation)
+            _, chunk_size, _ = action_tensor.shape
+            processed_actions = [
+                self.postprocessor(action_tensor[:, i, :]) for i in range(chunk_size)
+            ]
+            action_tensor = torch.stack(processed_actions, dim=1).squeeze(0).detach().cpu()
+            return self._time_action_chunk(
+                observation_t.get_timestamp(),
+                list(action_tensor),
+                observation_t.get_timestep(),
+            )
         def SendPolicyInstructions(self, request, context):  # noqa: N802
             wire_config = pickle.loads(request.data)  # nosec B301: trusted client only.
             requested = str(wire_config["pretrained_name_or_path"])
@@ -134,6 +213,8 @@ def create_policy_server(config, *, ckpt_dir: Path, fixed_policy_path: Path | No
             wire_config["pretrained_name_or_path"] = resolved_path
             if detected_type:
                 wire_config["policy_type"] = detected_type
+            if wire_config.get("policy_type") == "smolvla" and not wire_config.get("rename_map"):
+                wire_config["rename_map"] = dict(SMOLVLA_DEFAULT_RENAME_MAP)
 
             print(
                 f"[策略服务端] 加载模型：请求={requested} -> 实际路径={resolved_path} "
@@ -183,6 +264,7 @@ def create_policy_server(config, *, ckpt_dir: Path, fixed_policy_path: Path | No
 
 
 def main() -> None:
+    configure_cloud_hf_env()
     from lerobot.async_inference.configs import PolicyServerConfig
     from lerobot.transport import services_pb2_grpc
 

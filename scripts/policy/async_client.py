@@ -96,6 +96,7 @@ class IsaacLabAsyncPolicyClient:
         timeout_s: float,
         joint_names: list[str],
         image_shape: tuple[int, int, int],
+        rename_map: dict[str, str] | None = None,
     ) -> None:
         self.timeout_s = timeout_s
         self.actions_per_chunk = actions_per_chunk
@@ -157,7 +158,7 @@ class IsaacLabAsyncPolicyClient:
             },
             "actions_per_chunk": actions_per_chunk,
             "device": policy_device,
-            "rename_map": {},
+            "rename_map": dict(rename_map or {}),
         }
 
         self.channel = grpc.insecure_channel(
