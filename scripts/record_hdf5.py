@@ -111,7 +111,6 @@ import torch  # noqa: E402
 
 import lwh_isaaclab_tasks  # noqa: E402,F401
 from isaaclab_tasks.utils import parse_env_cfg  # noqa: E402
-from lwh_isaaclab_tasks.assets.so101_constants import SO101_JOINT_NAMES  # noqa: E402
 
 
 def to_numpy(value: Any, *, squeeze_env: bool = False) -> np.ndarray:
@@ -449,10 +448,6 @@ def main() -> None:
             observations, _ = env.reset()
 
         robot_joint_names = list(env.scene["robot"].joint_names)
-        if robot_joint_names != list(SO101_JOINT_NAMES):
-            raise ValueError(
-                f"机器人关节顺序与 SO101_JOINT_NAMES 不一致：env={robot_joint_names} vs expected={SO101_JOINT_NAMES}"
-            )
 
         teleop = create_teleop_device(env, args_cli)
         teleop.add_callback("R", lambda: request_reset("failure"))

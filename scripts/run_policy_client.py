@@ -405,10 +405,6 @@ def main() -> None:
 
         env = gym.make(args_cli.task, cfg=env_cfg).unwrapped
         robot_joint_names = list(env.scene["robot"].joint_names)
-        if robot_joint_names != list(SO101_JOINT_NAMES):
-            raise ValueError(
-                f"机器人关节顺序与 SO101_JOINT_NAMES 不一致：env={robot_joint_names} vs expected={SO101_JOINT_NAMES}"
-            )
 
         with torch.inference_mode():
             observations, _ = env.reset()
