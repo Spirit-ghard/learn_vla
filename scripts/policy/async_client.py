@@ -87,21 +87,23 @@ class IsaacLabAsyncPolicyClient:
         self,
         *,
         server_address: str,
-        policy_type: str,
         policy_path: str,
         policy_device: str,
-        actions_per_chunk: int,
         chunk_size_threshold: float,
         aggregate_fn_name: str,
         timeout_s: float,
         joint_names: list[str],
         image_shape: tuple[int, int, int],
+        camera_keys: list[str] | None = None,
+        policy_type: str | None = None,
+        actions_per_chunk: int | None = None,
         rename_map: dict[str, str] | None = None,
     ) -> None:
         self.timeout_s = timeout_s
         self.actions_per_chunk = actions_per_chunk
         self.chunk_size_threshold = chunk_size_threshold
         self.aggregate_fn = AGGREGATE_FUNCTIONS[aggregate_fn_name]
+        self.camera_keys = list(camera_keys or ("front", "wrist"))
 
         self.action_queue: Queue[TimedAction] = Queue()
         self.action_queue_lock = threading.Lock()
@@ -136,29 +138,27 @@ class IsaacLabAsyncPolicyClient:
         self.minimum_chunk_latency_ms = float("inf")
         self.maximum_chunk_latency_ms = 0.0
 
+        lerobot_features: dict[str, dict[str, Any]] = {
+            "observation.state": {
+                "dtype": "float32",
+                "shape": (len(joint_names),),
+                "names": [f"{name}.pos" for name in joint_names],
+            }
+        }
+        for cam_key in self.camera_keys:
+            lerobot_features[f"observation.images.{cam_key}"] = {
+                "dtype": "image",
+                "shape": image_shape,
+                "names": ["height", "width", "channels"],
+            }
+
         self.policy_setup = {
             "policy_type": policy_type,
             "pretrained_name_or_path": policy_path,
-            "lerobot_features": {
-                "observation.state": {
-                    "dtype": "float32",
-                    "shape": (len(joint_names),),
-                    "names": [f"{name}.pos" for name in joint_names],
-                },
-                "observation.images.front": {
-                    "dtype": "image",
-                    "shape": image_shape,
-                    "names": ["height", "width", "channels"],
-                },
-                "observation.images.wrist": {
-                    "dtype": "image",
-                    "shape": image_shape,
-                    "names": ["height", "width", "channels"],
-                },
-            },
+            "lerobot_features": lerobot_features,
             "actions_per_chunk": actions_per_chunk,
             "device": policy_device,
-            "rename_map": dict(rename_map or {}),
+            "rename_map": dict(rename_map) if rename_map else None,
         }
 
         self.channel = grpc.insecure_channel(

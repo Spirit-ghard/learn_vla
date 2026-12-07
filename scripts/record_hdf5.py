@@ -47,8 +47,14 @@ def parse_args() -> argparse.Namespace:
         "--prompt",
         "--task_description",
         dest="task_description",
-        default=None,
-        help="写入每条 episode 的自然语言任务指令（供 SmolVLA 训练使用，例如：\"Pick up the banana and place it in the red bowl.\"）。",
+        required=True,
+        help="必填：写入每条 episode 的自然语言任务指令（如：\"Pick up the orange and place it in the red bowl.\"）。",
+    )
+    parser.add_argument(
+        "--record_fps",
+        type=float,
+        default=30.0,
+        help="目标录制采样频率（Hz，默认 30Hz，与相机刷新及推理频率严格对齐）。",
     )
     parser.add_argument(
         "--output",
@@ -71,10 +77,11 @@ def parse_args() -> argparse.Namespace:
 
     task_alias = args.task.strip().lower()
     args.task = resolve_task_name(args.task)
-    if args.task_description is not None:
-        args.task_description = args.task_description.strip() or None
-    if args.task_description is None and args.task == "Lwh-SO101-Table-v0":
-        args.task_description = "Move the rod into the placement tray."
+    args.task_description = args.task_description.strip()
+    if not args.task_description:
+        parser.error("--prompt / --task_description 不能为空字符串，请显式传入当前任务的自然语言指令。")
+    if args.record_fps <= 0:
+        parser.error("--record_fps 必须大于 0。")
     if args.output is None:
         args.output = (
             PROJECT_ROOT / "datasets/hdf5/lwh_so101_fruits.hdf5"
@@ -104,6 +111,7 @@ import torch  # noqa: E402
 
 import lwh_isaaclab_tasks  # noqa: E402,F401
 from isaaclab_tasks.utils import parse_env_cfg  # noqa: E402
+from lwh_isaaclab_tasks.assets.so101_constants import SO101_JOINT_NAMES  # noqa: E402
 
 
 def to_numpy(value: Any, *, squeeze_env: bool = False) -> np.ndarray:
@@ -122,7 +130,7 @@ def to_rgb_uint8(image: torch.Tensor) -> np.ndarray:
 
 
 class HDF5TeleopRecorder:
-    """在线 HDF5 episode 写入器。"""
+    """内存缓冲 + 批量落盘的 HDF5 episode 写入器（录制期间零磁盘 I/O 卡顿）。"""
 
     def __init__(
         self,
@@ -167,7 +175,8 @@ class HDF5TeleopRecorder:
         self._episodes_group = self._file.require_group("episodes")
         self._metadata_group = self._file.require_group("metadata")
 
-        self._episode_group: h5py.Group | None = None
+        self._pending_episode: dict[str, Any] | None = None
+        self._frame_buffers: dict[str, list[Any]] = {}
         self._episode_index: int | None = None
         self._episode_frames = 0
         self._episode_started_at = 0.0
@@ -177,7 +186,7 @@ class HDF5TeleopRecorder:
 
     @property
     def is_recording(self) -> bool:
-        return self._episode_group is not None
+        return self._pending_episode is not None
 
     @property
     def episode_index(self) -> int | None:
@@ -217,6 +226,16 @@ class HDF5TeleopRecorder:
         )
         self._data_group.attrs.setdefault("total", 0)
 
+    def _snapshot_nested(self, value: dict[str, Any]) -> dict[str, Any]:
+        copied: dict[str, Any] = {}
+        for key, nested in value.items():
+            key = str(key)
+            if isinstance(nested, dict):
+                copied[key] = self._snapshot_nested(nested)
+            else:
+                copied[key] = to_numpy(nested).copy()
+        return copied
+
     def begin_episode(
         self,
         initial_state: dict[str, Any],
@@ -224,36 +243,21 @@ class HDF5TeleopRecorder:
         container_poses: dict[str, list[float]] | None = None,
     ) -> int:
         episode_index = self._next_episode_index
-        group = self._data_group.create_group(f"demo_{episode_index}")
-        self._episodes_group[f"{episode_index:06d}"] = group
-
-        group.attrs["episode_index"] = int(episode_index)
-        group.attrs["task"] = self.task
-        if self.task_description:
-            group.attrs["task_description"] = self.task_description
-        if container_poses:
-            group.attrs["container_poses"] = json.dumps(container_poses, ensure_ascii=False)
-        group.attrs["teleop_device"] = self.teleop_device
-        group.attrs["success"] = False
-        group.attrs["valid"] = False
-        group.attrs["num_samples"] = 0
-        group.attrs["started_unix_ns"] = int(time.time_ns())
-        group.attrs["camera_keys"] = json.dumps(self.camera_keys, ensure_ascii=False)
-        group.attrs["training_camera_keys"] = json.dumps(self.training_camera_keys, ensure_ascii=False)
-        group.attrs["visualization_camera_keys"] = json.dumps(self.visualization_camera_keys, ensure_ascii=False)
-        group.attrs["joint_names"] = json.dumps(self.joint_names, ensure_ascii=False)
-        self._write_static_nested(group.require_group("initial_state"), initial_state)
-
-        self._episode_group = group
+        self._pending_episode = {
+            "episode_index": int(episode_index),
+            "initial_state": self._snapshot_nested(initial_state),
+            "container_poses": dict(container_poses) if container_poses else None,
+            "started_unix_ns": int(time.time_ns()),
+        }
+        self._frame_buffers = {}
         self._episode_index = episode_index
         self._episode_frames = 0
         self._episode_started_at = time.perf_counter()
-        self._file.flush()
         return episode_index
 
     def append_frame(self, *, policy_observation: dict[str, torch.Tensor], action: torch.Tensor, env) -> None:
-        action_array = to_numpy(action, squeeze_env=True).astype(np.float32, copy=False)
-        state_array = to_numpy(policy_observation["joint_pos"], squeeze_env=True).astype(np.float32, copy=False)
+        action_array = to_numpy(action, squeeze_env=True).astype(np.float32, copy=True)
+        state_array = to_numpy(policy_observation["joint_pos"], squeeze_env=True).astype(np.float32, copy=True)
 
         frame: dict[str, Any] = {
             "observation/state": state_array,
@@ -268,42 +272,66 @@ class HDF5TeleopRecorder:
             if term_name in policy_observation:
                 frame[f"observation/{term_name}"] = to_numpy(
                     policy_observation[term_name], squeeze_env=True
-                ).astype(np.float32, copy=False)
+                ).astype(np.float32, copy=True)
 
         for camera_key in self.camera_keys:
-            frame[f"observation/images/{camera_key}"] = to_rgb_uint8(policy_observation[camera_key])
+            frame[f"observation/images/{camera_key}"] = to_rgb_uint8(policy_observation[camera_key]).copy()
 
         robot = env.scene["robot"]
         frame["observation/env_state/robot_joint_position"] = to_numpy(
             robot.data.joint_pos, squeeze_env=True
-        ).astype(np.float32, copy=False)
+        ).astype(np.float32, copy=True)
         frame["observation/env_state/robot_joint_velocity"] = to_numpy(
             robot.data.joint_vel, squeeze_env=True
-        ).astype(np.float32, copy=False)
+        ).astype(np.float32, copy=True)
 
         for object_key, obj in env.scene.rigid_objects.items():
             frame[f"observation/env_state/{object_key}_root_pose"] = to_numpy(
                 obj.data.root_state_w[:, :7], squeeze_env=True
-            ).astype(np.float32, copy=False)
+            ).astype(np.float32, copy=True)
             frame[f"observation/env_state/{object_key}_root_velocity"] = to_numpy(
                 obj.data.root_state_w[:, 7:], squeeze_env=True
-            ).astype(np.float32, copy=False)
+            ).astype(np.float32, copy=True)
 
         for key, value in frame.items():
-            self._append_dataset(key, value)
+            self._frame_buffers.setdefault(key, []).append(value)
         self._episode_frames += 1
 
     def finish_episode(self, *, success: bool, outcome: str) -> dict[str, Any]:
-        group = self._episode_group
-        episode_index = self._episode_index
-        valid = self._episode_frames >= self.min_frames
+        pending = self._pending_episode
+        if pending is None:
+            raise RuntimeError("当前没有正在录制的 episode。")
+        episode_index = int(pending["episode_index"])
+        num_frames = self._episode_frames
+        valid = num_frames >= self.min_frames
+        duration_s = float(time.perf_counter() - self._episode_started_at)
 
+        group = self._data_group.create_group(f"demo_{episode_index}")
+        self._episodes_group[f"{episode_index:06d}"] = group
+
+        group.attrs["episode_index"] = episode_index
+        group.attrs["task"] = self.task
+        if self.task_description:
+            group.attrs["task_description"] = self.task_description
+        if pending["container_poses"]:
+            group.attrs["container_poses"] = json.dumps(pending["container_poses"], ensure_ascii=False)
+        group.attrs["teleop_device"] = self.teleop_device
         group.attrs["success"] = bool(success)
         group.attrs["valid"] = bool(valid)
         group.attrs["outcome"] = outcome
-        group.attrs["num_samples"] = int(self._episode_frames)
+        group.attrs["num_samples"] = int(num_frames)
+        group.attrs["started_unix_ns"] = int(pending["started_unix_ns"])
         group.attrs["ended_unix_ns"] = int(time.time_ns())
-        group.attrs["duration_s"] = float(time.perf_counter() - self._episode_started_at)
+        group.attrs["duration_s"] = duration_s
+        group.attrs["camera_keys"] = json.dumps(self.camera_keys, ensure_ascii=False)
+        group.attrs["training_camera_keys"] = json.dumps(self.training_camera_keys, ensure_ascii=False)
+        group.attrs["visualization_camera_keys"] = json.dumps(self.visualization_camera_keys, ensure_ascii=False)
+        group.attrs["joint_names"] = json.dumps(self.joint_names, ensure_ascii=False)
+
+        self._write_static_nested(group.require_group("initial_state"), pending["initial_state"])
+        for key, values in self._frame_buffers.items():
+            self._write_buffered_dataset(group, key, values)
+
         self._data_group.attrs["total"] = int(max(int(self._data_group.attrs.get("total", 0)), episode_index + 1))
 
         summary = {
@@ -311,9 +339,11 @@ class HDF5TeleopRecorder:
             "success": bool(success),
             "valid": bool(valid),
             "outcome": outcome,
-            "num_samples": self._episode_frames,
+            "num_samples": num_frames,
+            "duration_s": duration_s,
         }
-        self._episode_group = None
+        self._pending_episode = None
+        self._frame_buffers = {}
         self._episode_index = None
         self._episode_frames = 0
         self._next_episode_index = episode_index + 1
@@ -321,20 +351,13 @@ class HDF5TeleopRecorder:
         return summary
 
     def discard_episode(self, *, reason: str) -> dict[str, Any]:
-        """废弃失败、中断或帧数不足的 episode。"""
+        """废弃失败、中断或帧数不足的 episode（仅清内存，不写 HDF5 垃圾数据）。"""
         episode_index = self._episode_index
         frame_count = self._episode_frames
-        self._episode_group = None
+        self._pending_episode = None
+        self._frame_buffers = {}
         self._episode_index = None
         self._episode_frames = 0
-
-        link_name = f"{episode_index:06d}"
-        demo_name = f"demo_{episode_index}"
-        if link_name in self._episodes_group:
-            del self._episodes_group[link_name]
-        if demo_name in self._data_group:
-            del self._data_group[demo_name]
-        self._file.flush()
         return {"episode_index": episode_index, "num_samples": frame_count, "reason": reason}
 
     def close(self) -> None:
@@ -344,46 +367,34 @@ class HDF5TeleopRecorder:
         if remove_empty:
             self.path.unlink(missing_ok=True)
 
-    def _append_dataset(self, path: str, value: Any) -> None:
+    def _write_buffered_dataset(self, root_group: h5py.Group, path: str, values: list[Any]) -> None:
+        if not values:
+            return
         parts = path.split("/")
-        parent = self._episode_group
+        parent = root_group
         for part in parts[:-1]:
             parent = parent.require_group(part)
         name = parts[-1]
 
-        if isinstance(value, str):
-            if name not in parent:
-                parent.create_dataset(
-                    name,
-                    shape=(0,),
-                    maxshape=(None,),
-                    chunks=(self.chunk_size,),
-                    dtype=h5py.string_dtype(encoding="utf-8"),
-                )
-            dataset = parent[name]
-            dataset.resize((dataset.shape[0] + 1,))
-            dataset[-1] = value
-            return
-
-        array = to_numpy(value)
-        if array.ndim > 0:
-            array = np.ascontiguousarray(array)
-
-        if name not in parent:
-            frame_chunk = max(1, min(self.chunk_size, max(1, 4_000_000 // max(int(array.nbytes), 1))))
-            compression = self.compression if array.nbytes >= 1024 else None
+        if isinstance(values[0], str):
             parent.create_dataset(
                 name,
-                shape=(0, *array.shape),
-                maxshape=(None, *array.shape),
-                chunks=(frame_chunk, *array.shape),
-                dtype=array.dtype,
-                compression=compression,
+                data=np.asarray(values, dtype=object),
+                dtype=h5py.string_dtype(encoding="utf-8"),
             )
+            return
 
-        dataset = parent[name]
-        dataset.resize((dataset.shape[0] + 1, *dataset.shape[1:]))
-        dataset[-1] = array
+        stacked = np.stack([to_numpy(v) for v in values], axis=0)
+        sample_nbytes = int(stacked[0].nbytes) if stacked.ndim > 1 else int(stacked.dtype.itemsize)
+        frame_chunk = max(1, min(self.chunk_size, stacked.shape[0], max(1, 4_000_000 // max(sample_nbytes, 1))))
+        compression = self.compression if sample_nbytes >= 1024 else None
+        parent.create_dataset(
+            name,
+            data=stacked,
+            chunks=(frame_chunk, *stacked.shape[1:]),
+            dtype=stacked.dtype,
+            compression=compression,
+        )
 
     def _write_static_nested(self, group: h5py.Group, value: dict[str, Any]) -> None:
         for key, nested in value.items():
@@ -434,7 +445,15 @@ def main() -> None:
 
     previous_handler = signal.signal(signal.SIGINT, handle_sigint)
     try:
-        env.reset()
+        with torch.inference_mode():
+            observations, _ = env.reset()
+
+        robot_joint_names = list(env.scene["robot"].joint_names)
+        if robot_joint_names != list(SO101_JOINT_NAMES):
+            raise ValueError(
+                f"机器人关节顺序与 SO101_JOINT_NAMES 不一致：env={robot_joint_names} vs expected={SO101_JOINT_NAMES}"
+            )
+
         teleop = create_teleop_device(env, args_cli)
         teleop.add_callback("R", lambda: request_reset("failure"))
         teleop.add_callback("N", lambda: request_reset("success"))
@@ -444,12 +463,16 @@ def main() -> None:
         training_camera_keys = [key for key in camera_keys if key in ("front", "wrist")]
         visualization_camera_keys = [key for key in camera_keys if key not in training_camera_keys]
 
+        control_hz = 1.0 / env.step_dt
+        record_interval_steps = max(1, round(control_hz / args_cli.record_fps))
+        effective_record_fps = round(control_hz / record_interval_steps)
+
         recorder = HDF5TeleopRecorder(
             args_cli.output,
             task=args_cli.task,
             task_description=args_cli.task_description,
-            fps=30,
-            joint_names=list(env.scene["robot"].joint_names),
+            fps=effective_record_fps,
+            joint_names=robot_joint_names,
             camera_keys=camera_keys,
             training_camera_keys=training_camera_keys,
             visualization_camera_keys=visualization_camera_keys,
@@ -464,15 +487,10 @@ def main() -> None:
         print(
             f"[录制] 已就绪：output={args_cli.output} device={args_cli.teleop_device} "
             f"cameras={camera_keys} training_cameras={training_camera_keys} "
+            f"控制={control_hz:.1f}Hz 录制={effective_record_fps}Hz(每 {record_interval_steps} 物理步采 1 帧) "
             f"prompt={args_cli.task_description!r}",
             flush=True,
         )
-        if not args_cli.task_description:
-            print(
-                "[警告] 未传入 --prompt / --task_description！若用于 SmolVLA 多任务训练，请传具体英文指令，"
-                "例如：--prompt \"Pick up the banana and place it in the red bowl.\"",
-                flush=True,
-            )
 
         def snapshot_container_poses() -> dict[str, list[float]]:
             poses: dict[str, list[float]] = {}
@@ -482,7 +500,8 @@ def main() -> None:
                     poses[name] = [float(v) for v in (*cfg.init_state.pos, *cfg.init_state.rot)]
             return poses
 
-        rate_limiter = RateLimiter(simulation_app, 60.0)
+        rate_limiter = RateLimiter(simulation_app, control_hz)
+        episode_control_steps = 0
         while simulation_app.is_running() and not interrupted:
             render_during_wait = False
             with torch.inference_mode():
@@ -492,6 +511,7 @@ def main() -> None:
                         env.scene.get_state(is_relative=True),
                         container_poses=snapshot_container_poses(),
                     )
+                    episode_control_steps = 0
                     print(f"[录制] 开始 episode {episode_index}", flush=True)
                 was_started = teleop.started
 
@@ -512,24 +532,31 @@ def main() -> None:
                                 f"[录制] 已丢弃 episode {discarded['episode_index']}（{discarded['num_samples']} 帧，reason={reason}）",
                                 flush=True,
                             )
-                    env.reset()
+                    observations, _ = env.reset()
                     teleop.reset()
+                    episode_control_steps = 0
                     pending_reset = None
                     render_during_wait = True
                 elif action is None:
                     env.sim.render()
                     render_during_wait = True
                 else:
-                    observations, _, _, _, _ = env.step(action)
-                    # 按 B 之前仍让仿真跟随真实 Leader，但这些同步帧不写入 episode。
+                    # 严格记录 (o_t, a_t)：先按录制频率采当前步前观测与本步动作，再推进仿真到 o_{t+1}。
                     if recorder.is_recording:
-                        recorder.append_frame(policy_observation=observations["policy"], action=action, env=env)
-                        control_steps += 1
-                        if recorder.episode_frames == 1 or recorder.episode_frames % 60 == 0:
-                            print(
-                                f"[录制] episode={recorder.episode_index} frame={recorder.episode_frames}",
-                                flush=True,
+                        if episode_control_steps % record_interval_steps == 0:
+                            recorder.append_frame(
+                                policy_observation=observations["policy"],
+                                action=action,
+                                env=env,
                             )
+                            if recorder.episode_frames == 1 or recorder.episode_frames % 30 == 0:
+                                print(
+                                    f"[录制] episode={recorder.episode_index} frame={recorder.episode_frames}",
+                                    flush=True,
+                                )
+                        episode_control_steps += 1
+                    observations, _, _, _, _ = env.step(action)
+                    control_steps += 1
 
             rate_limiter.sleep(env, render_during_wait=render_during_wait)
 

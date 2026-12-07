@@ -21,13 +21,8 @@ from typing import Any
 from isaac_runtime import ensure_isaac_runtime
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_POLICY_ID = "act_so101_table_30k"
-DEFAULT_TASK_DESCRIPTION = "Move the rod into the placement tray."
 DEFAULT_REMOTE_CONFIG_PATH = PROJECT_ROOT / "configs/remote_policy_server_config.py"
-SMOLVLA_DEFAULT_RENAME_MAP = {
-    "observation.images.front": "observation.images.camera1",
-    "observation.images.wrist": "observation.images.camera2",
-}
+DEFAULT_POLICY_CAMERAS = ("front", "wrist")
 
 ensure_isaac_runtime()
 
@@ -52,10 +47,10 @@ def parse_args() -> argparse.Namespace:
     remote_config = load_remote_config(remote_config_path)
     remote_enabled = bool(remote_config.get("enabled", False))
 
-    parser = argparse.ArgumentParser(description="在 IsaacLab 中运行 LeRobot 异步策略推理。")
+    parser = argparse.ArgumentParser(description="在 IsaacLab 中运行 LeRobot 异步策略推理（模型参数由服务端权重自动解析）。")
     parser.add_argument("--remote_config", default=str(remote_config_path), help="远程 SSH 与策略服务配置文件。")
     parser.add_argument("--local_policy_server", action="store_true", help="忽略远程配置，直接连接 --server_address。")
-    parser.add_argument("--task", default="table", help="场景短 ID（table / fruits）或完整 Gym 任务名。")
+    parser.add_argument("--task", default="fruits", help="场景短 ID（fruits / table）或完整 Gym 任务名（默认 fruits）。")
     parser.add_argument("--num_envs", type=int, default=1, help="并行仿真环境数量。")
     parser.add_argument("--server_address", default="127.0.0.1:8080", help="LeRobot 异步 gRPC 服务地址（HOST:PORT）。")
     parser.add_argument("--ssh_host", default=remote_config.get("host") if remote_enabled else None, help="SSH 服务器地址。")
@@ -67,17 +62,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--id",
         dest="policy_id",
-        default=remote_config.get("policy_id", DEFAULT_POLICY_ID),
-        help="远端/本地权重目录中的简短模型 ID（例如 act_so101_table_30k）；若服务端已固定 --policy_path 则可忽略。",
+        default=remote_config.get("policy_id") if remote_enabled else None,
+        help="远端/本地权重目录中的模型 ID（必填，除非传 --policy_path 或在 remote_config 中配置）。",
     )
     parser.add_argument(
         "--policy_path",
         default=None,
         help="可选：显式指定完整 checkpoint 路径（设置后覆盖 --id）。",
     )
-    parser.add_argument("--policy_type", default=None, help="LeRobot 策略类型（留空时按模型 ID 自动识别 smolvla / act）。")
+    parser.add_argument("--policy_type", default=None, help="可选覆盖：留空时由服务端从权重 config.json 自动解析。")
     parser.add_argument("--policy_device", default=remote_config.get("policy_device", "cuda"), help="服务端推理设备。")
-    parser.add_argument("--actions_per_chunk", type=int, default=None, help="每次推理返回的动作数（默认 smolvla=50，act=60）。")
+    parser.add_argument("--actions_per_chunk", type=int, default=None, help="可选覆盖：留空时由服务端从权重 config.json 自动读取。")
     parser.add_argument("--chunk_size_threshold", type=float, default=0.65, help="队列低于该比例时预取下一块。")
     parser.add_argument(
         "--aggregate_fn_name",
@@ -85,9 +80,9 @@ def parse_args() -> argparse.Namespace:
         choices=["weighted_average", "latest_only", "average", "conservative"],
         help="重叠动作块的融合方式。",
     )
-    parser.add_argument("--policy_hz", type=float, default=30.0, help="动作队列消费频率。")
+    parser.add_argument("--policy_hz", type=float, default=30.0, help="动作队列消费频率（默认 30Hz，与录制频率一致）。")
     parser.add_argument("--timeout_s", type=float, default=5.0, help="gRPC 请求超时时间（秒）。")
-    parser.add_argument("--camera_mode", default="dual", choices=["dual", "triple"], help="策略使用 front+wrist；triple 额外保留 overview。")
+    parser.add_argument("--camera_mode", default="dual", choices=["dual", "triple"], help="默认双相机 front+wrist；triple 额外保留 overview。")
     parser.add_argument("--ground_mode", default="off", choices=["off", "on"], help="是否启用大地面。")
     parser.add_argument("--render_interval", type=int, default=2, help="每次渲染对应的物理步数。")
     parser.add_argument("--max_action_delta", type=float, default=0.25, help="单步最大关节目标变化（rad），0 表示关闭。")
@@ -95,13 +90,13 @@ def parse_args() -> argparse.Namespace:
         "--task_description",
         "--prompt",
         dest="task_description",
-        default=DEFAULT_TASK_DESCRIPTION,
-        help="发送给策略的任务文本（与训练时英文指令保持一致）。",
+        required=True,
+        help="必填：发送给策略的任务文本（严禁静默默认，请传与训练一致的英文指令）。",
     )
     parser.add_argument(
         "--rename_map",
         default=None,
-        help='可选：JSON 格式的观测特征重命名映射（如 SmolVLA 需传 \'{"observation.images.front": "observation.images.camera1", "observation.images.wrist": "observation.images.camera2"}\'）。',
+        help="可选覆盖：JSON 格式相机键映射；留空时由服务端从权重 train_config.json / config.json 自动解析。",
     )
     parser.add_argument("--no_dr", action="store_true", help="关闭仿真 reset 域随机化（用于无 DR 对照验收）。")
     parser.add_argument("--max_steps", type=int, default=0, help="最大仿真步数，0 表示持续运行。")
@@ -112,6 +107,9 @@ def parse_args() -> argparse.Namespace:
     from sim_helpers import resolve_task_name
 
     args.task = resolve_task_name(args.task)
+    args.task_description = args.task_description.strip()
+    if not args.task_description:
+        parser.error("--prompt / --task_description 不能为空字符串，请显式传入当前任务指令。")
     args.ssh_password = remote_config.get("password") if remote_enabled else None
     if args.local_policy_server:
         args.ssh_host = None
@@ -119,10 +117,8 @@ def parse_args() -> argparse.Namespace:
     if args.num_envs != 1:
         parser.error("异步策略客户端目前只支持 --num_envs 1。")
     args.policy_target = args.policy_path or args.policy_id
-    if args.policy_type is None:
-        args.policy_type = "smolvla" if "smolvla" in str(args.policy_target).lower() else "act"
-    if args.actions_per_chunk is None:
-        args.actions_per_chunk = 50 if args.policy_type == "smolvla" else 60
+    if not args.policy_target:
+        parser.error("请通过 --id <模型ID> 或 --policy_path <权重路径> 显式指定模型权重。")
     if args.rename_map is not None:
         parsed_rename_map = json.loads(args.rename_map)
         if not isinstance(parsed_rename_map, dict) or not all(
@@ -130,10 +126,6 @@ def parse_args() -> argparse.Namespace:
         ):
             parser.error("--rename_map 必须是字符串到字符串的 JSON 对象。")
         args.rename_map = parsed_rename_map
-    elif args.policy_type == "smolvla":
-        args.rename_map = dict(SMOLVLA_DEFAULT_RENAME_MAP)
-    else:
-        args.rename_map = {}
     args.enable_cameras = True
     return args
 
@@ -338,13 +330,17 @@ def to_uint8_image(image: torch.Tensor) -> np.ndarray:
     return np.ascontiguousarray(array)
 
 
-def raw_policy_observation(observations: dict[str, Any], task: str) -> dict[str, Any]:
-    """构造发送给 LeRobot PolicyServer 的观测字典。"""
+def raw_policy_observation(
+    observations: dict[str, Any],
+    task: str,
+    camera_keys: tuple[str, ...] = DEFAULT_POLICY_CAMERAS,
+) -> dict[str, Any]:
+    """构造发送给 LeRobot PolicyServer 的硬件观测字典（默认外部 front + 腕部 wrist 相机）。"""
     policy_obs = observations["policy"]
     state = policy_obs["joint_pos"][0].detach().cpu().numpy().astype(np.float32)
-    raw = {f"{name}.pos": float(value) for name, value in zip(SO101_JOINT_NAMES, state, strict=True)}
-    raw["front"] = to_uint8_image(policy_obs["front"])
-    raw["wrist"] = to_uint8_image(policy_obs["wrist"])
+    raw: dict[str, Any] = {f"{name}.pos": float(value) for name, value in zip(SO101_JOINT_NAMES, state, strict=True)}
+    for cam_key in camera_keys:
+        raw[cam_key] = to_uint8_image(policy_obs[cam_key])
     raw["task"] = task
     return raw
 
@@ -408,8 +404,18 @@ def main() -> None:
         )
 
         env = gym.make(args_cli.task, cfg=env_cfg).unwrapped
-        observations, _ = env.reset()
-        front = to_uint8_image(observations["policy"]["front"])
+        robot_joint_names = list(env.scene["robot"].joint_names)
+        if robot_joint_names != list(SO101_JOINT_NAMES):
+            raise ValueError(
+                f"机器人关节顺序与 SO101_JOINT_NAMES 不一致：env={robot_joint_names} vs expected={SO101_JOINT_NAMES}"
+            )
+
+        with torch.inference_mode():
+            observations, _ = env.reset()
+        active_cameras = tuple(key for key in DEFAULT_POLICY_CAMERAS if key in observations["policy"])
+        if not active_cameras:
+            raise RuntimeError(f"当前仿真观测中未找到任何策略相机：{DEFAULT_POLICY_CAMERAS}")
+        first_cam = to_uint8_image(observations["policy"][active_cameras[0]])
 
         client = IsaacLabAsyncPolicyClient(
             server_address=server_address,
@@ -420,11 +426,12 @@ def main() -> None:
             chunk_size_threshold=args_cli.chunk_size_threshold,
             aggregate_fn_name=args_cli.aggregate_fn_name,
             timeout_s=args_cli.timeout_s,
-            joint_names=list(SO101_JOINT_NAMES),
-            image_shape=tuple(front.shape),
+            joint_names=robot_joint_names,
+            image_shape=tuple(first_cam.shape),
+            camera_keys=list(active_cameras),
             rename_map=args_cli.rename_map,
         )
-        print("[策略客户端] 正在加载策略模型", flush=True)
+        print("[策略客户端] 正在加载策略模型（由服务端从 checkpoint 自动解析模型契约）", flush=True)
         client.start()
 
         control_hz = 1.0 / env.step_dt
@@ -441,19 +448,12 @@ def main() -> None:
         episode_steps = 0
         episode_started_at = time.perf_counter()
 
-        if "fruits" in args_cli.task.lower() and args_cli.task_description == DEFAULT_TASK_DESCRIPTION:
-            print(
-                f"[警告] 当前为 fruits 场景，但未传入 --prompt，正使用默认旧单杆指令：{args_cli.task_description!r}！"
-                " SmolVLA 会显著退化，请传与训练一致的 --prompt。",
-                flush=True,
-            )
-
         print(
             f"[策略客户端] 已就绪，等待按 B 开始：任务={args_cli.task} "
-            f"指令={args_cli.task_description!r} "
-            f"服务地址={server_address} 控制频率={control_hz:.1f}Hz "
-            f"策略频率={control_hz / policy_interval_steps:.1f}Hz "
-            f"每块动作数={args_cli.actions_per_chunk} 预取阈值={args_cli.chunk_size_threshold:.2f} "
+            f"模型={args_cli.policy_target} 指令={args_cli.task_description!r} "
+            f"相机={list(active_cameras)} 服务地址={server_address} "
+            f"控制频率={control_hz:.1f}Hz 策略频率={control_hz / policy_interval_steps:.1f}Hz "
+            f"每块动作数={args_cli.actions_per_chunk or 'auto'} 预取阈值={args_cli.chunk_size_threshold:.2f} "
             f"单步限幅={args_cli.max_action_delta:.2f}rad",
             flush=True,
         )
@@ -465,7 +465,8 @@ def main() -> None:
             reset_reason = keyboard.consume_reset()
             start_requested = keyboard.consume_start()
             if reset_reason is not None:
-                observations, _ = env.reset()
+                with torch.inference_mode():
+                    observations, _ = env.reset()
                 client.reset()
                 last_action = hold_current_joint_action(observations, env.device)
                 policy_active = False
@@ -476,7 +477,9 @@ def main() -> None:
             if start_requested and not policy_active and not start_pending:
                 client.reset()
                 expected_chunk_count = client.received_chunks + 1
-                client.send_observation(raw_policy_observation(observations, args_cli.task_description))
+                client.send_observation(
+                    raw_policy_observation(observations, args_cli.task_description, active_cameras)
+                )
                 first_chunk_deadline = time.perf_counter() + max(args_cli.timeout_s, 10.0)
                 start_pending = True
                 print("[策略客户端] 已发送观测，正在等待首个动作块", flush=True)
@@ -511,9 +514,12 @@ def main() -> None:
                     )
 
                 if client.ready_to_send_observation():
-                    client.send_observation(raw_policy_observation(observations, args_cli.task_description))
+                    client.send_observation(
+                        raw_policy_observation(observations, args_cli.task_description, active_cameras)
+                    )
 
-            observations, _, terminated, truncated, _ = env.step(last_action)
+            with torch.inference_mode():
+                observations, _, terminated, truncated, _ = env.step(last_action)
             control_steps += 1
             episode_steps += 1
 
@@ -531,7 +537,8 @@ def main() -> None:
                 )
 
             if bool(torch.any(torch.logical_or(terminated, truncated))):
-                observations, _ = env.reset()
+                with torch.inference_mode():
+                    observations, _ = env.reset()
                 client.reset()
                 last_action = hold_current_joint_action(observations, env.device)
                 policy_active = False
