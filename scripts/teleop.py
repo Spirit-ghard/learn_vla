@@ -26,7 +26,7 @@ from sim_helpers import (  # noqa: E402
     add_teleop_args,
     configure_sim_env_cfg,
     create_teleop_device,
-    resolve_task_name,
+    require_task_arg,
 )
 
 
@@ -38,7 +38,7 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.headless:
         parser.error("遥操作需要 GUI 窗口，请不要传入 --headless。")
-    args.task = resolve_task_name(args.task)
+    args.task = require_task_arg(parser, args.task)
     args.enable_cameras = True
     if args.rendering_mode is None and args.teleop_rendering_mode is not None:
         args.rendering_mode = args.teleop_rendering_mode

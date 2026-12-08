@@ -231,7 +231,7 @@ class LwhSO101FruitsSceneCfg(InteractiveSceneCfg):
         ),
     )
 
-    # 1. 香蕉（黄长条弧形，缩放到约 12.8 cm 适配 SO101 夹爪）
+    # 1. 香蕉（黄长条弧形，略增粗截面便于 SO101 夹爪稳夹）
     banana: RigidObjectCfg = RigidObjectCfg(
         prim_path="{ENV_REGEX_NS}/Banana",
         init_state=RigidObjectCfg.InitialStateCfg(
@@ -240,7 +240,7 @@ class LwhSO101FruitsSceneCfg(InteractiveSceneCfg):
         ),
         spawn=sim_utils.UsdFileCfg(
             usd_path=prop_usd_path("banana"),
-            scale=(0.60, 0.60, 0.60),
+            scale=(0.62, 0.78, 0.85),
             func=make_rigid_mesh_spawner(mass=0.045),
         ),
     )
@@ -256,14 +256,14 @@ class LwhSO101FruitsSceneCfg(InteractiveSceneCfg):
         ),
     )
 
-    # 3. 橘子（橙圆球，约 4.8 cm）
+    # 3. 橘子（橙圆球，缩放到约 4.1 cm 留出合爪裕量，并提高角阻尼防轻碰乱滚）
     orange: RigidObjectCfg = RigidObjectCfg(
         prim_path="{ENV_REGEX_NS}/Orange",
         init_state=RigidObjectCfg.InitialStateCfg(pos=orange_init_pos, rot=(1.0, 0.0, 0.0, 0.0)),
         spawn=sim_utils.UsdFileCfg(
             usd_path=prop_usd_path("orange"),
-            scale=(0.88, 0.88, 0.88),
-            func=make_rigid_mesh_spawner(mass=0.045),
+            scale=(0.76, 0.76, 0.76),
+            func=make_rigid_mesh_spawner(mass=0.045, linear_damping=0.5, angular_damping=3.5),
         ),
     )
 

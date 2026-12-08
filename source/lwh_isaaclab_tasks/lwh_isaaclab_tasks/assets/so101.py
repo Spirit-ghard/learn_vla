@@ -21,7 +21,7 @@ SO101_FOLLOWER_CFG = ArticulationCfg(
         rigid_props=sim_utils.RigidBodyPropertiesCfg(disable_gravity=False),
         articulation_props=sim_utils.ArticulationRootPropertiesCfg(
             enabled_self_collisions=True,
-            solver_position_iteration_count=4,
+            solver_position_iteration_count=12,
             solver_velocity_iteration_count=4,
             fix_root_link=True,
         ),
@@ -34,15 +34,17 @@ SO101_FOLLOWER_CFG = ArticulationCfg(
     actuators={
         "sts3215-gripper": ImplicitActuatorCfg(
             joint_names_expr=["gripper"],
-            effort_limit_sim=10,
-            velocity_limit_sim=10,
+            # 参考 leisaac 动态限力（45g 物体约 0.30 N·m），避免 10 N·m 过大夹力把轻质水果挤穿弹飞。
+            effort_limit_sim=0.5,
+            velocity_limit_sim=5.0,
             stiffness=17.8,
             damping=0.60,
         ),
         "sts3215-arm": ImplicitActuatorCfg(
             joint_names_expr=["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"],
-            effort_limit_sim=10,
-            velocity_limit_sim=10,
+            # 对齐真实飞特 STS3215 舵机力矩与转速上限（~2.5 N·m / ~5.0 rad/s）。
+            effort_limit_sim=2.5,
+            velocity_limit_sim=5.0,
             stiffness=17.8,
             damping=0.60,
         ),

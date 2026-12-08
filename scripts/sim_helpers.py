@@ -6,14 +6,49 @@ import argparse
 import time
 
 TASK_ALIASES: dict[str, str] = {
-    "table": "Lwh-SO101-Table-v0",
     "fruits": "Lwh-SO101-Fruits-v0",
+    "table": "Lwh-SO101-Table-v0",
+}
+
+TASK_DESCRIPTIONS: dict[str, str] = {
+    "fruits": "多物体水果碗盘场景（Lwh-SO101-Fruits-v0）",
+    "table": "原单杆场景（Lwh-SO101-Table-v0）",
 }
 
 
 def resolve_task_name(task_or_alias: str) -> str:
     """将简短场景 ID（如 table / fruits）解析为完整的 Gym 任务名。"""
     return TASK_ALIASES.get(task_or_alias.strip().lower(), task_or_alias)
+
+
+def format_task_choices() -> str:
+    """格式化可选仿真场景列表，用于缺参报错提示。"""
+    lines = [f"  - {alias:<8} -> {TASK_DESCRIPTIONS.get(alias, full_name)}" for alias, full_name in TASK_ALIASES.items()]
+    return "\n".join(lines)
+
+
+def require_task_arg(parser: argparse.ArgumentParser, raw_task: str | None) -> str:
+    """校验必填参数 --task，缺失时打印可选场景列表与示例。"""
+    if raw_task is None or not raw_task.strip():
+        parser.error(
+            "缺少必填参数 --task（仿真场景）。\n"
+            "可选场景短 ID：\n"
+            f"{format_task_choices()}\n"
+            "也可以直接传入完整 Gym 任务名。示例：--task fruits"
+        )
+    return resolve_task_name(raw_task)
+
+
+def require_prompt_arg(parser: argparse.ArgumentParser, raw_prompt: str | None, *, purpose: str) -> str:
+    """校验必填参数 --prompt / --task_description，缺失时给出各场景示例。"""
+    if raw_prompt is None or not raw_prompt.strip():
+        parser.error(
+            f"缺少必填参数 --prompt（{purpose}）。\n"
+            "常用示例：\n"
+            '  - fruits 场景：--prompt "Pick up the orange and place it in the red bowl."\n'
+            '  - table  场景：--prompt "Move the rod into the placement tray."'
+        )
+    return raw_prompt.strip()
 
 
 class RateLimiter:
@@ -98,8 +133,8 @@ def add_teleop_args(parser: argparse.ArgumentParser) -> None:
         "--id",
         "--task",
         dest="task",
-        default="table",
-        help="场景短 ID（table=原单杆场景 / fruits=多物体水果碗盘场景）或完整 Gym 任务名。",
+        default=None,
+        help="[必填] 场景短 ID（fruits=多物体水果碗盘场景 / table=原单杆场景）或完整 Gym 任务名。",
     )
     parser.add_argument("--num_envs", type=int, default=1, help="仿真环境数量。")
     parser.add_argument(

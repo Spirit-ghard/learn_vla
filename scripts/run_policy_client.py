@@ -27,7 +27,12 @@ DEFAULT_POLICY_CAMERAS = ("front", "wrist")
 ensure_isaac_runtime()
 
 from isaaclab.app import AppLauncher  # noqa: E402
-from sim_helpers import RateLimiter, configure_sim_env_cfg  # noqa: E402
+from sim_helpers import (  # noqa: E402
+    RateLimiter,
+    configure_sim_env_cfg,
+    require_prompt_arg,
+    require_task_arg,
+)
 
 
 def load_remote_config(path: Path) -> dict[str, Any]:
@@ -50,7 +55,11 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="在 IsaacLab 中运行 LeRobot 异步策略推理（模型参数由服务端权重自动解析）。")
     parser.add_argument("--remote_config", default=str(remote_config_path), help="远程 SSH 与策略服务配置文件。")
     parser.add_argument("--local_policy_server", action="store_true", help="忽略远程配置，直接连接 --server_address。")
-    parser.add_argument("--task", default="fruits", help="场景短 ID（fruits / table）或完整 Gym 任务名（默认 fruits）。")
+    parser.add_argument(
+        "--task",
+        default=None,
+        help="[必填] 场景短 ID（fruits / table）或完整 Gym 任务名。",
+    )
     parser.add_argument("--num_envs", type=int, default=1, help="并行仿真环境数量。")
     parser.add_argument("--server_address", default="127.0.0.1:8080", help="LeRobot 异步 gRPC 服务地址（HOST:PORT）。")
     parser.add_argument("--ssh_host", default=remote_config.get("host") if remote_enabled else None, help="SSH 服务器地址。")
@@ -70,9 +79,18 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="可选：显式指定完整 checkpoint 路径（设置后覆盖 --id）。",
     )
-    parser.add_argument("--policy_type", default=None, help="可选覆盖：留空时由服务端从权重 config.json 自动解析。")
+    parser.add_argument(
+        "--policy_type",
+        default=None,
+        help="可选覆盖（如 smolvla / act / pi0 / diffusion）：留空时自动从权重 config.json 读取。",
+    )
     parser.add_argument("--policy_device", default=remote_config.get("policy_device", "cuda"), help="服务端推理设备。")
-    parser.add_argument("--actions_per_chunk", type=int, default=None, help="可选覆盖：留空时由服务端从权重 config.json 自动读取。")
+    parser.add_argument(
+        "--actions_per_chunk",
+        type=int,
+        default=None,
+        help="可选覆盖（如 25 / 50 / 60）：留空时自动使用权重训练时的长度，传入正整数即可手动覆盖。",
+    )
     parser.add_argument("--chunk_size_threshold", type=float, default=0.65, help="队列低于该比例时预取下一块。")
     parser.add_argument(
         "--aggregate_fn_name",
@@ -90,8 +108,8 @@ def parse_args() -> argparse.Namespace:
         "--task_description",
         "--prompt",
         dest="task_description",
-        required=True,
-        help="必填：发送给策略的任务文本（严禁静默默认，请传与训练一致的英文指令）。",
+        default=None,
+        help="[必填] 发送给策略的英文任务指令（需与训练一致）。",
     )
     parser.add_argument(
         "--rename_map",
@@ -104,12 +122,12 @@ def parse_args() -> argparse.Namespace:
     AppLauncher.add_app_launcher_args(parser)
 
     args = parser.parse_args()
-    from sim_helpers import resolve_task_name
-
-    args.task = resolve_task_name(args.task)
-    args.task_description = args.task_description.strip()
-    if not args.task_description:
-        parser.error("--prompt / --task_description 不能为空字符串，请显式传入当前任务指令。")
+    args.task = require_task_arg(parser, args.task)
+    args.task_description = require_prompt_arg(
+        parser,
+        args.task_description,
+        purpose="发送给策略的英文任务指令，需与训练数据一致",
+    )
     args.ssh_password = remote_config.get("password") if remote_enabled else None
     if args.local_policy_server:
         args.ssh_host = None
@@ -118,7 +136,22 @@ def parse_args() -> argparse.Namespace:
         parser.error("异步策略客户端目前只支持 --num_envs 1。")
     args.policy_target = args.policy_path or args.policy_id
     if not args.policy_target:
-        parser.error("请通过 --id <模型ID> 或 --policy_path <权重路径> 显式指定模型权重。")
+        local_ckpt_dir = PROJECT_ROOT / "scripts/remote_infer/checkpoints"
+        local_ids = (
+            sorted(p.name for p in local_ckpt_dir.iterdir() if p.is_dir() and not p.name.startswith("."))
+            if local_ckpt_dir.is_dir()
+            else []
+        )
+        local_hint = f"\n本地 scripts/remote_infer/checkpoints/ 中检测到：{', '.join(local_ids)}" if local_ids else ""
+        parser.error(
+            "缺少必填参数 --id <模型ID> 或 --policy_path <权重路径>（未指定要加载的模型权重）。\n"
+            "用法示例：\n"
+            "  - 指定远端/目录中的模型 ID：--id smolvla_orange_red_bowl_20k\n"
+            "  - 或直接指定完整权重路径：--policy_path /path/to/pretrained_model\n"
+            "提示：远端权重通常位于 /root/gpufree-data/remote_infer_ckpt/<模型ID>；\n"
+            "      也可在 configs/remote_policy_server_config.py 中配置 policy_id。"
+            f"{local_hint}"
+        )
     if args.rename_map is not None:
         parsed_rename_map = json.loads(args.rename_map)
         if not isinstance(parsed_rename_map, dict) or not all(
@@ -405,6 +438,10 @@ def main() -> None:
 
         env = gym.make(args_cli.task, cfg=env_cfg).unwrapped
         robot_joint_names = list(env.scene["robot"].joint_names)
+        if robot_joint_names != list(SO101_JOINT_NAMES):
+            raise ValueError(
+                f"机器人关节顺序与 SO101_JOINT_NAMES 不一致：env={robot_joint_names} vs expected={SO101_JOINT_NAMES}"
+            )
 
         with torch.inference_mode():
             observations, _ = env.reset()

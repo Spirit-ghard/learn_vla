@@ -12,7 +12,7 @@ from isaac_runtime import ensure_isaac_runtime
 ensure_isaac_runtime()
 
 from isaaclab.app import AppLauncher  # noqa: E402
-from sim_helpers import RateLimiter, resolve_task_name  # noqa: E402
+from sim_helpers import RateLimiter, require_task_arg  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
@@ -21,13 +21,13 @@ def parse_args() -> argparse.Namespace:
         "--id",
         "--task",
         dest="task",
-        default="table",
-        help="场景短 ID（table=原单杆场景 / fruits=多物体水果碗盘场景）或完整 Gym 任务名。",
+        default=None,
+        help="[必填] 场景短 ID（fruits=多物体水果碗盘场景 / table=原单杆场景）或完整 Gym 任务名。",
     )
     parser.add_argument("--num_envs", type=int, default=1, help="仿真环境数量。")
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
-    args.task = resolve_task_name(args.task)
+    args.task = require_task_arg(parser, args.task)
     args.enable_cameras = True
     return args
 

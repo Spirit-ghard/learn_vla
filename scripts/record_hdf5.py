@@ -24,7 +24,8 @@ from sim_helpers import (  # noqa: E402
     add_teleop_args,
     configure_sim_env_cfg,
     create_teleop_device,
-    resolve_task_name,
+    require_prompt_arg,
+    require_task_arg,
 )
 
 
@@ -47,8 +48,8 @@ def parse_args() -> argparse.Namespace:
         "--prompt",
         "--task_description",
         dest="task_description",
-        required=True,
-        help="必填：写入每条 episode 的自然语言任务指令（如：\"Pick up the orange and place it in the red bowl.\"）。",
+        default=None,
+        help="[必填] 写入每条 episode 的自然语言任务指令（如：\"Pick up the orange and place it in the red bowl.\"）。",
     )
     parser.add_argument(
         "--record_fps",
@@ -75,11 +76,14 @@ def parse_args() -> argparse.Namespace:
     if args.overwrite and args.append:
         parser.error("--overwrite 和 --append 不能同时使用。")
 
-    task_alias = args.task.strip().lower()
-    args.task = resolve_task_name(args.task)
-    args.task_description = args.task_description.strip()
-    if not args.task_description:
-        parser.error("--prompt / --task_description 不能为空字符串，请显式传入当前任务的自然语言指令。")
+    raw_task = args.task
+    args.task = require_task_arg(parser, raw_task)
+    task_alias = raw_task.strip().lower()
+    args.task_description = require_prompt_arg(
+        parser,
+        args.task_description,
+        purpose="写入每条 episode 的自然语言任务指令",
+    )
     if args.record_fps <= 0:
         parser.error("--record_fps 必须大于 0。")
     if args.output is None:
@@ -111,6 +115,7 @@ import torch  # noqa: E402
 
 import lwh_isaaclab_tasks  # noqa: E402,F401
 from isaaclab_tasks.utils import parse_env_cfg  # noqa: E402
+from lwh_isaaclab_tasks.assets.so101_constants import SO101_JOINT_NAMES  # noqa: E402
 
 
 def to_numpy(value: Any, *, squeeze_env: bool = False) -> np.ndarray:
@@ -448,6 +453,10 @@ def main() -> None:
             observations, _ = env.reset()
 
         robot_joint_names = list(env.scene["robot"].joint_names)
+        if robot_joint_names != list(SO101_JOINT_NAMES):
+            raise ValueError(
+                f"机器人关节顺序与 SO101_JOINT_NAMES 不一致：env={robot_joint_names} vs expected={SO101_JOINT_NAMES}"
+            )
 
         teleop = create_teleop_device(env, args_cli)
         teleop.add_callback("R", lambda: request_reset("failure"))

@@ -36,8 +36,8 @@ from serve_lerobot_policy import (  # noqa: E402
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="验证 gRPC 推理服务端与离线训练预处理的一致性。")
-    parser.add_argument("--ckpt", type=Path, required=True, help="checkpoint 目录路径（包含 config.json）。")
-    parser.add_argument("--dataset_root", type=Path, required=True, help="LeRobotDataset 本地根目录。")
+    parser.add_argument("--ckpt", type=Path, default=None, help="[必填] checkpoint 目录路径（包含 config.json）。")
+    parser.add_argument("--dataset_root", type=Path, default=None, help="[必填] LeRobotDataset 本地根目录。")
     parser.add_argument("--dataset_repo_id", default=None, help="数据集 repo_id（默认取目录名 local/<name>）。")
     parser.add_argument("--video_backend", default="pyav", help="视频解码后端（Ubuntu 20.04 推荐 pyav）。")
     parser.add_argument("--device", default="cuda", help="推理设备（cuda / cpu）。")
@@ -47,6 +47,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--policy_type", default=None, help="可选覆盖策略类型（默认从 config.json 自动读取）。")
     parser.add_argument("--rename_map", default=None, help="可选覆盖 JSON 相机映射（默认自动解析）。")
     args = parser.parse_args()
+    if args.ckpt is None:
+        parser.error(
+            "缺少必填参数 --ckpt（待验证的模型 checkpoint 目录，需包含 config.json）。\n"
+            "示例：--ckpt /root/gpufree-data/remote_infer_ckpt/smolvla_orange_red_bowl_20k"
+        )
+    if args.dataset_root is None:
+        parser.error(
+            "缺少必填参数 --dataset_root（对应的 LeRobotDataset 本地根目录）。\n"
+            "示例：--dataset_root /root/gpufree-data/lwh_lerobot_data/so101_fruits_orange_red_bowl_1204_22eps"
+        )
     args.ckpt = args.ckpt.expanduser().resolve()
     args.dataset_root = args.dataset_root.expanduser().resolve()
     if args.dataset_repo_id is None:

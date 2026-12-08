@@ -22,8 +22,18 @@ def prop_usd_path(name: str) -> str:
     return str(PROPS_ROOT / name / f"{name}.usd")
 
 
-def make_rigid_mesh_spawner(*, mass: float = 0.04, static_friction: float = 1.0, dynamic_friction: float = 0.8):
-    """构造带刚体、质量、高摩擦和凸包碰撞的自定义 USD spawn 函数。"""
+def make_rigid_mesh_spawner(
+    *,
+    mass: float = 0.04,
+    static_friction: float = 1.0,
+    dynamic_friction: float = 0.8,
+    linear_damping: float = 0.3,
+    angular_damping: float = 1.5,
+    max_depenetration_velocity: float = 0.5,
+    contact_offset: float = 0.002,
+    rest_offset: float = 0.0,
+):
+    """构造带刚体、质量、阻尼、接触偏移和凸包碰撞的自定义 USD spawn 函数。"""
 
     @clone
     def _spawn(
@@ -39,16 +49,22 @@ def make_rigid_mesh_spawner(*, mass: float = 0.04, static_friction: float = 1.0,
             sim_utils.RigidBodyPropertiesCfg(
                 solver_position_iteration_count=16,
                 solver_velocity_iteration_count=1,
-                max_linear_velocity=1000.0,
-                max_angular_velocity=1000.0,
-                max_depenetration_velocity=3.0,
+                linear_damping=linear_damping,
+                angular_damping=angular_damping,
+                max_linear_velocity=3.0,
+                max_angular_velocity=30.0,
+                max_depenetration_velocity=max_depenetration_velocity,
                 disable_gravity=False,
             ),
             stage=stage,
         )
         schemas.define_collision_properties(
             prim_path,
-            sim_utils.CollisionPropertiesCfg(collision_enabled=True),
+            sim_utils.CollisionPropertiesCfg(
+                collision_enabled=True,
+                contact_offset=contact_offset,
+                rest_offset=rest_offset,
+            ),
             stage=stage,
         )
         schemas.define_mass_properties(

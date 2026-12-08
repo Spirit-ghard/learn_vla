@@ -25,8 +25,8 @@ def parse_args() -> argparse.Namespace:
         "--input",
         type=Path,
         nargs="+",
-        required=True,
-        help="输入 HDF5 文件（可传多个文件合并为同一个多任务数据集，如 --input a.hdf5 b.hdf5）。",
+        default=None,
+        help="[必填] 输入 HDF5 文件（可传多个文件合并为同一个多任务数据集，如 --input a.hdf5 b.hdf5）。",
     )
     parser.add_argument("--repo_id", default="lwh/so101_fruits", help="LeRobot 数据集 repo_id。")
     parser.add_argument("--output_dir", type=Path, default=None, help="输出目录，不填则使用 LeRobot 默认缓存目录。")
@@ -54,6 +54,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dry_run", action="store_true", help="仅检查 HDF5 结构、每条指令统计与 features，不执行转换。")
 
     args = parser.parse_args()
+    if not args.input:
+        hdf5_dir = Path(__file__).resolve().parents[1] / "datasets/hdf5"
+        existing = sorted(p.name for p in hdf5_dir.glob("*.hdf5")) if hdf5_dir.is_dir() else []
+        existing_hint = (
+            "\n当前 datasets/hdf5/ 中可用的 HDF5 文件：\n  - " + "\n  - ".join(existing[:10])
+            if existing
+            else ""
+        )
+        parser.error(
+            "缺少必填参数 --input（至少传入一个 HDF5 文件，可传多个合并转换）。\n"
+            "示例：--input datasets/hdf5/lwh_so101_fruits.hdf5"
+            f"{existing_hint}"
+        )
     args.input = [path.expanduser().resolve() for path in args.input]
     if args.output_dir is not None:
         args.output_dir = args.output_dir.expanduser().resolve()
