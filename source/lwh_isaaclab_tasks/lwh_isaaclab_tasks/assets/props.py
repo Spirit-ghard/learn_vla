@@ -10,7 +10,7 @@ from isaaclab.sim import schemas
 from isaaclab.sim.spawners.from_files import spawn_from_usd
 from isaaclab.sim.utils import bind_physics_material, clone
 from isaacsim.core.utils.stage import get_current_stage
-from pxr import Sdf, Usd, UsdGeom, UsdPhysics
+from pxr import PhysxSchema, Sdf, Usd, UsdGeom, UsdPhysics
 
 
 DEFAULT_PROPS_ROOT = Path(__file__).resolve().parents[4] / "lwh_isaac_assets"
@@ -32,8 +32,12 @@ def make_rigid_mesh_spawner(
     max_depenetration_velocity: float = 0.5,
     contact_offset: float = 0.002,
     rest_offset: float = 0.0,
+    approximation: str = "convexHull",
+    max_convex_hulls: int = 16,
+    hull_vertex_limit: int = 64,
+    voxel_resolution: int = 100_000,
 ):
-    """构造带刚体、质量、阻尼、接触偏移和凸包碰撞的自定义 USD spawn 函数。"""
+    """构造带刚体、质量、阻尼、接触偏移和可选碰撞近似（convexHull / convexDecomposition）的 USD spawn 函数。"""
 
     @clone
     def _spawn(
@@ -48,7 +52,7 @@ def make_rigid_mesh_spawner(
             prim_path,
             sim_utils.RigidBodyPropertiesCfg(
                 solver_position_iteration_count=16,
-                solver_velocity_iteration_count=1,
+                solver_velocity_iteration_count=4,
                 linear_damping=linear_damping,
                 angular_damping=angular_damping,
                 max_linear_velocity=3.0,
@@ -58,27 +62,38 @@ def make_rigid_mesh_spawner(
             ),
             stage=stage,
         )
-        schemas.define_collision_properties(
-            prim_path,
-            sim_utils.CollisionPropertiesCfg(
-                collision_enabled=True,
-                contact_offset=contact_offset,
-                rest_offset=rest_offset,
-            ),
-            stage=stage,
-        )
         schemas.define_mass_properties(
             prim_path,
             sim_utils.MassPropertiesCfg(mass=mass),
             stage=stage,
         )
+        collision_cfg = sim_utils.CollisionPropertiesCfg(
+            collision_enabled=True,
+            contact_offset=contact_offset,
+            rest_offset=rest_offset,
+        )
+        # 碰撞属性必须直接挂在 UsdGeom.Mesh 子节点上：
+        # 避免挂在父 Xform 上触发 PhysX "triangle mesh fallback" 警告并导致 contact_offset 失效。
         for child_prim in Usd.PrimRange(prim):
             if child_prim.IsA(UsdGeom.Mesh):
                 UsdPhysics.CollisionAPI.Apply(child_prim)
                 mesh_collision = UsdPhysics.MeshCollisionAPI.Apply(child_prim)
-                mesh_collision.CreateApproximationAttr("convexHull")
+                mesh_collision.CreateApproximationAttr(approximation)
+                if approximation == "convexDecomposition":
+                    decomp_api = PhysxSchema.PhysxConvexDecompositionCollisionAPI.Apply(child_prim)
+                    decomp_api.CreateMaxConvexHullsAttr(int(max_convex_hulls))
+                    decomp_api.CreateHullVertexLimitAttr(int(hull_vertex_limit))
+                    decomp_api.CreateVoxelResolutionAttr(int(voxel_resolution))
+                    decomp_api.CreateErrorPercentageAttr(2.0)
+                    decomp_api.CreateShrinkWrapAttr(True)
+                schemas.define_collision_properties(str(child_prim.GetPath()), collision_cfg, stage=stage)
         mat_path = f"{prim_path}/physics_material"
-        mat_cfg = sim_utils.RigidBodyMaterialCfg(static_friction=static_friction, dynamic_friction=dynamic_friction)
+        mat_cfg = sim_utils.RigidBodyMaterialCfg(
+            static_friction=static_friction,
+            dynamic_friction=dynamic_friction,
+            restitution=0.0,
+            friction_combine_mode="max",
+        )
         mat_cfg.func(mat_path, mat_cfg)
         bind_physics_material(prim_path, mat_path)
         return prim

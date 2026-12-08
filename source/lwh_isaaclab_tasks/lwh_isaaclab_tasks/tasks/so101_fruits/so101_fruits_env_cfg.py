@@ -231,7 +231,7 @@ class LwhSO101FruitsSceneCfg(InteractiveSceneCfg):
         ),
     )
 
-    # 1. 香蕉（黄长条弧形，略增粗截面便于 SO101 夹爪稳夹）
+    # 1. 香蕉（黄长条弧形，略增粗截面并使用凸分解贴合内弯弧面）
     banana: RigidObjectCfg = RigidObjectCfg(
         prim_path="{ENV_REGEX_NS}/Banana",
         init_state=RigidObjectCfg.InitialStateCfg(
@@ -241,7 +241,7 @@ class LwhSO101FruitsSceneCfg(InteractiveSceneCfg):
         spawn=sim_utils.UsdFileCfg(
             usd_path=prop_usd_path("banana"),
             scale=(0.62, 0.78, 0.85),
-            func=make_rigid_mesh_spawner(mass=0.045),
+            func=make_rigid_mesh_spawner(mass=0.045, approximation="convexDecomposition"),
         ),
     )
 
@@ -267,7 +267,7 @@ class LwhSO101FruitsSceneCfg(InteractiveSceneCfg):
         ),
     )
 
-    # 4. 杨桃（黄绿色五棱果，约 7.2 × 4.6 cm，双棱平稳着桌不滚动）
+    # 4. 杨桃（黄绿色五棱果，约 7.2 × 4.6 cm，凸分解贴合五棱凹槽）
     starfruit: RigidObjectCfg = RigidObjectCfg(
         prim_path="{ENV_REGEX_NS}/Starfruit",
         init_state=RigidObjectCfg.InitialStateCfg(pos=starfruit_init_pos, rot=(1.0, 0.0, 0.0, 0.0)),
@@ -280,7 +280,7 @@ class LwhSO101FruitsSceneCfg(InteractiveSceneCfg):
                 roughness=0.45,
                 metallic=0.0,
             ),
-            func=make_rigid_mesh_spawner(mass=0.045),
+            func=make_rigid_mesh_spawner(mass=0.045, approximation="convexDecomposition"),
         ),
     )
 
@@ -477,15 +477,15 @@ class LwhSO101FruitsEnvCfg(ManagerBasedRLEnvCfg):
     def __post_init__(self) -> None:
         super().__post_init__()
 
-        self.decimation = 1
+        self.decimation = 2
         self.episode_length_s = 25.0
         self.viewer.origin_type = "env"
         self.viewer.env_index = 0
         self.viewer.eye = overview_camera_pos
         self.viewer.lookat = camera_target_from_euler_xyz_deg(overview_camera_pos, overview_camera_rot_xyz_deg)
 
-        self.sim.dt = 1 / 60.0
-        self.sim.render_interval = 1
+        self.sim.dt = 1 / 120.0
+        self.sim.render_interval = 2
         self.sim.physx.bounce_threshold_velocity = 0.01
         self.sim.physx.friction_correlation_distance = 0.00625
         # 按实际 num_envs 分档动态配置 PhysX GPU 预分配缓冲，避免小环境白占显存、大环境溢出。

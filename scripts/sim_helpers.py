@@ -102,7 +102,7 @@ def configure_sim_env_cfg(
         delattr(env_cfg.scene, "ground")
 
     env_cfg.recorders = None
-    env_cfg.sim.render_interval = render_interval
+    env_cfg.sim.render_interval = render_interval * max(1, int(getattr(env_cfg, "decimation", 1)))
 
     if quality:
         env_cfg.sim.render.antialiasing_mode = "FXAA"
