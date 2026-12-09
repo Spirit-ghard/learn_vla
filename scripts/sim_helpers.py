@@ -154,7 +154,11 @@ def add_teleop_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--teleop_antialiasing_mode", default=None, choices=["Off", "TAA", "FXAA", "DLSS"])
     parser.add_argument("--teleop_rendering_mode", default=None, choices=["performance", "balanced", "quality"])
     parser.add_argument("--quality", action="store_true", help="使用 FXAA 与 quality 渲染预设。")
-    parser.add_argument("--no_dr", action="store_true", help="关闭 5 项 Sim2Real reset 域随机化（用于消融对照）。")
+    parser.add_argument(
+        "--no_dr",
+        action="store_true",
+        help="关闭全部 reset 随机化（含物体位姿与 5 项 Sim2Real DR，每次重置为完全固定的默认场景）。",
+    )
     parser.add_argument("--leader_port", default="/dev/ttyACM0", help="SO101 Leader 串口。")
     parser.add_argument("--leader_calibration", default=None, help="SO101 Leader 标定 JSON 路径。")
     parser.add_argument("--leader_id", default=None, help="LeRobot 缓存中的 Leader 标定 ID。")

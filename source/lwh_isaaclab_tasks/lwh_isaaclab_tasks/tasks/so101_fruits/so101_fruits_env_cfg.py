@@ -502,10 +502,14 @@ class LwhSO101FruitsEnvCfg(ManagerBasedRLEnvCfg):
         return configure_physx_gpu_buffers(self.sim.physx, int(self.scene.num_envs))
 
     def set_domain_randomization(self, enabled: bool) -> None:
-        """一键开关 5 项 Sim2Real reset DR（保留基础物体位姿随机化，便于消融对比）。"""
+        """一键开关全部 reset 随机化（含水果位姿与 5 项 Sim2Real DR）；关闭后每次 reset 为完全固定的默认场景。"""
         if enabled:
             return
         for term_name in (
+            "randomize_banana",
+            "randomize_strawberry",
+            "randomize_orange",
+            "randomize_starfruit",
             "dr_lighting",
             "dr_table_appearance",
             "dr_camera_poses",
