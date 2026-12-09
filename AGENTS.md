@@ -81,3 +81,4 @@ Two independent tasks coexist, selectable via short aliases (`scripts/sim_helper
 - **Communication**: Concise Chinese replies with clickable `file://` links; provide copy-pasteable commands without unnecessary complexity.
 - **Code Style**: Clean, readable, minimal defensive bloat; always verify physics/scripts/tests before declaring work finished.
 - **Safety**: Never delete/overwrite existing `datasets/` or `checkpoints/` (local or cloud `/root/gpufree-data/`); never commit `configs/remote_policy_server_config.py` or expose credentials.
+- **Training Default**: Always default `--save_freq=500` for `lerobot-train` commands (note: watch `/root/gpufree-data` disk space on long 20k runs).
