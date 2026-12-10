@@ -139,6 +139,9 @@
   - ✅ 多物体场景已定型：`so101_fruits_env_cfg.py`（`--id fruits`）已接入 4 水果（`banana`、`strawberry`、`orange`、`starfruit` 五棱杨桃）+ 2 纯色光滑 PP 塑料碗（1:1 实拍口径 8.8 cm × 底径 4.5 cm × 高 4.2 cm，红碗 `red_bowl` + 蓝碗 `blue_bowl`）、真机对齐 `front`/`wrist` 视角、4 物体基础 XY/Yaw 随机化、`mdp.is_object_in_zone` 0/1 判定，以及 `record_hdf5.py` 多任务英文 `--prompt` + 全刚体逐帧 6D 位姿与容器位姿录制
   - ✅ 桌面已改为哑光中深灰（对应现实炭灰卡纸），并在 `so101_fruits_env_cfg.py` + `tasks/dr_utils.py` 接入 5 项可开关 `reset` DR（光照阴影、桌面色差/粗糙度、相机微扰、物体/容器材质微扰、物体质量/摩擦）
   - ✅ 已用真实 SO101 Leader 实测抓握杨桃并平稳放入红碗（末帧距碗心 1.1 cm），同时完成「HDF5 录制 → 多任务 LeRobotDataset v3（video）转换 → 云端 RTX 4090 `SmolVLA`（`lerobot/smolvla_base`）训练与 checkpoint 落盘」全链路端到端冒烟验证（10 步 loss `1.861 → 0.967`，依赖与离线权重缓存 `/root/gpufree-data/hf_cache` 均已就绪）
+- ✅ **Step 1.5（已完成，2026-12-10）：Exp 0 固定场景（`--no_dr`）全链路过拟合门禁验收**
+  - ✅ 录得 13 条干净橘子→红碗示教（1,876 帧，AV1 视频仅 16 MB），RTX 4090 微调 `SmolVLA` 5k 步（60.6 min，最终 `train/loss = 0.0242`），`verify_infer_parity.py` 门禁 **PASS**（gRPC vs 离线推理误差 `0.000000 rad`，Step-0 GT MAE `0.0168 rad`）
+  - ✅ 本机 10 局 `--no_dr` 无头闭环实测 **`10 / 10 (100%)`**（详见 `待阅读/2026-12-10_Exp0_橘子抓放固定场景验收报告.md`），并在零重训前提下完成“起始姿态对齐 + 低频淡入淡出 chunk 切换”对比验证，单局从 `6.0 s` 缩短至 `3.5 s`、视觉突变尖峰下降 `78%`
 - ⬜ **Step 2（下一步）：仿真数据正式采集与质检（80 条）**
   - ⬜ 采集 2 目标物体 × 2 容器（红碗 / 蓝碗）× 20 条 = 80 条（其余 2 物体作为同框随机干扰物），用 `view_hdf5_web.py` 质检并直接合并转为多任务 LeRobotDataset v3（video 格式）
 - ⬜ **Step 3：跑通 Exp 1（`SmolVLA` Baseline，无擦除推理）**
@@ -153,3 +156,34 @@
 - ⬜ **Step 6：落地 Exp 4（云端挂机真 RL：冻结 SmolVLA + Residual SAC 外挂）**
   - ⬜ 在云端 4090 部署 `--headless` 无头 IsaacLab 并行环境（8–16 envs，0/1 自动成功判定）
   - ⬜ 搭建 **冻结 SmolVLA + 5–10 Hz Residual SAC** 全自动挂机训练，直接带着外挂在仿真与真实 SO101 上验收提分（效果彻底稳定后再按需考虑 PLD 蒸馏回单模型）
+
+---
+
+## 八、阶段推进踩坑与解决记录（进度日志）
+
+> 按时间顺序记录全链路排查出的关键问题、实测根因与已验证解法，作为项目进度表与避坑索引。
+
+### 1. 2026-12-06 | `SmolVLA` 推理预处理失配（MAE 劣化 5.1×）
+- **现象**：20k 权重离线拟合极好（`0.0094 rad`），但实机/仿真闭环抓取率极低。
+- **根因**：旧服务端把 `480×640` 压成 `256×256`、塞入全黑 `camera3 (mask=True)`、默认传错英文 prompt，且客户端 `max_action_delta=0.05` 截断了 36.7% 人类动作步。
+- **解决**：重构模型无关的 `serve_lerobot_policy.py` 与 `run_policy_client.py`（从 checkpoint 自动解析权威契约）并新增 10 秒门禁 `verify_infer_parity.py`，推理误差降至 **`0.000000 rad`**。
+
+### 2. 2026-12-09 | 水果穿模、打滑与香蕉/杨桃碰撞空隙（`e7db301`）
+- **现象**：草莓夹取穿模，香蕉/橘子双侧合爪直接穿过去抓不起来，香蕉内弧与杨桃五棱碰撞线框镂空。
+- **根因**：`props.py` 先在空父 Xform 上调 `define_collision_properties()` 导致子 Mesh 未吃到 `contact_offset=0.002` 且触发 PhysX fallback 警告；夹爪无高摩擦材质且 `effort_limit_sim=0.5` 对 30–45 g 轻水果过猛；60 Hz 无子步易单步穿透。
+- **解决**：碰撞属性直接挂到 `UsdGeom.Mesh` 子节点；`banana` / `starfruit` 启用 `convexDecomposition`；`so101.py` 解除夹爪 instanceable 并绑定高摩擦材质（`1.2/1.0`, `combine=max`）、`effort_limit_sim=0.25`、`solver 16/8`；升级 120 Hz 物理步频（`dt=1/120, decimation=2`，显存零增长）。实测彻底告别穿模与滑脱。
+
+### 3. 2026-12-10 | 远端代理报错与 WandB 国内机房 `403`
+- **现象**：云端 `.bashrc` 默认导出了指向空 `7897` 端口的 `ALL_PROXY=socks5://...` 导致 `httpx` 崩溃；开启 WandB 直连 `api.wandb.ai` 返回 `403 Forbidden`，且仅设环境变量 `WANDB_MODE=offline` 仍报错。
+- **根因**：LeRobot `wandb_utils.py` 会把未显式传入 `--wandb.mode` 的情况硬覆盖为 `"online"`。
+- **解决**：清理远端 `.bashrc` 默认坏代理并预置 `HF_HOME` / `HF_HUB_OFFLINE=1`；训练统一显式传 `--wandb.enable=true --wandb.mode=offline`（训完本机 `wandb sync`），默认 `--save_freq=500`。
+
+### 4. 2026-12-11 | Exp 0 机械臂推理“一抖一抖”与前半段挣扎（核心 2 大发现）
+- **现象**：Exp 0 虽然 10/10 成功，但录像显示**前半段（接近橘子）明显一抖一抖**，而后半段（抓起→放下）非常丝滑；且实测人类录制的 13 条 HDF5 全程极其平顺（反向折返率仅 `0.19%`）。
+- **定位到的 2 个核心根因**：
+  1. **起始姿态未对齐（主因，占 70%–80%）**：真实 SO101 Leader 录制时的自然折叠起始姿态为 `[0.026, -1.664, +1.492, +1.016, -0.041, -0.019]` rad（13 条高度一致，`std ≤ 0.05`），但仿真 `so101.py` 的 `env.reset()` 默认初始化在全 `0.0` 直立零位——**开局即偏差近 100°（严重 OOD）**，前 ~75 帧（2.5 秒）机械臂都在猛甩、被 `max_action_delta` 截断并反复拉扯纠偏，直到靠近橘子才回到训练分布内。
+  2. **Chunk 切换过频 + 接缝硬跳（次因，占 20%–30%）**：默认 `chunk_size_threshold=0.65` 每走 18 步（~0.6 s）就切一次 chunk（一局切 `10–11` 次），且 `weighted_average` 在接缝瞬间从旧轨迹硬跳 70% 到新轨迹，叠加 Flow Matching 采样噪声造成周期性顿挫。（注：直接给手臂/夹爪加不同系数的因果 EMA 会导致手臂滞后 ~40 ms 提前合爪，反而将成功率拉低至 `7/10`。）
+- **实测验证结果（零重训、同一 `005000` 权重，10 局 `--no_dr`）**：
+  - 对齐真实起始姿态 + 降频切换（`chunk_size_threshold=0.25`）+ 接缝 8 步线性淡入淡出（cross-fade）：
+  - 成功率保持 **`10 / 10 (100%)`**，单局平均耗时从 **`6.0 s (181 步)` → `3.5 s (105 步)`（快 42%）**，每局 chunk 切换从 `11 次` → **`3 次`**，帧间视觉突变均值 `0.225 → 0.144`、最大突变尖峰 `2.174 → 0.479`（**暴降 78%**）。
+  - **待合入项**：将 `so101_fruits` 默认初始姿态对齐到真实 Leader 休息姿态（统一仿真 reset / 录制 / 推理 / 真机起手式），并在 `async_client.py` / `run_policy_client.py` 接入 chunk 切换线性淡入淡出与低频默认阈值；顺手修复 `verify_infer_parity.py:151` 的 `port=0` 校验问题。

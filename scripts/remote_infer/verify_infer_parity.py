@@ -148,7 +148,7 @@ def main() -> None:
     print(f"[Parity] 权威契约：{json.dumps(contract, ensure_ascii=False)}", flush=True)
 
     # 1. 拉起临时同进程 gRPC PolicyServer（使用自由端口，不影响线上服务）。
-    server_cfg = PolicyServerConfig(host="127.0.0.1", port=0, fps=int(dataset.fps), obs_queue_timeout=5.0)
+    server_cfg = PolicyServerConfig(host="127.0.0.1", port=18099, fps=int(dataset.fps), obs_queue_timeout=5.0)
     policy_server = create_policy_server(server_cfg, ckpt_dir=args.ckpt.parent, fixed_policy_path=args.ckpt)
     grpc_server = grpc.server(futures.ThreadPoolExecutor(max_workers=2))
     services_pb2_grpc.add_AsyncInferenceServicer_to_server(policy_server, grpc_server)

@@ -51,7 +51,10 @@ camera_width = 640
 camera_height = 480
 camera_update_period = 1 / 30.0
 
-robot_initial_joint_pos = {joint: 0.0 for joint in SO101_JOINT_NAMES}
+SO101_FRUITS_REST_JOINT_POS = {
+    "shoulder_pan": 0.026, "shoulder_lift": -1.664, "elbow_flex": 1.492,
+    "wrist_flex": 1.016, "wrist_roll": -0.041, "gripper": -0.019,
+}
 
 # 桌面上表面高度
 table_top_z = 0.04
@@ -132,7 +135,10 @@ def camera_target_from_euler_xyz_deg(
 class LwhSO101FruitsSceneCfg(InteractiveSceneCfg):
     """SO101、桌面、4 个多语义抓取物体、2 个纯色塑料碗（红碗 + 蓝碗）、灯光和相机的场景配置。"""
 
-    robot: ArticulationCfg = SO101_FOLLOWER_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
+    robot: ArticulationCfg = SO101_FOLLOWER_CFG.replace(
+        prim_path="{ENV_REGEX_NS}/Robot",
+        init_state=SO101_FOLLOWER_CFG.init_state.replace(joint_pos=dict(SO101_FRUITS_REST_JOINT_POS)),
+    )
 
     ee_frame: FrameTransformerCfg = FrameTransformerCfg(
         prim_path="{ENV_REGEX_NS}/Robot/base",
@@ -495,7 +501,7 @@ class LwhSO101FruitsEnvCfg(ManagerBasedRLEnvCfg):
         self.scene.ee_frame.visualizer_cfg.markers["frame"].scale = (0.05, 0.05, 0.05)
 
         self.scene.robot.init_state.pos = (0.35, -0.55, 0.01)
-        self.scene.robot.init_state.joint_pos = robot_initial_joint_pos
+        self.scene.robot.init_state.joint_pos = dict(SO101_FRUITS_REST_JOINT_POS)
 
     def sync_physx_gpu_buffers(self):
         """根据当前 scene.num_envs 动态对齐 PhysX GPU 缓冲档位（parse_env_cfg 改写 num_envs 后需同步）。"""

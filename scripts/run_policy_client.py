@@ -91,11 +91,11 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="可选覆盖（如 25 / 50 / 60）：留空时自动使用权重训练时的长度，传入正整数即可手动覆盖。",
     )
-    parser.add_argument("--chunk_size_threshold", type=float, default=0.65, help="队列低于该比例时预取下一块。")
+    parser.add_argument("--chunk_size_threshold", type=float, default=0.25, help="队列低于该比例时预取下一块。")
     parser.add_argument(
         "--aggregate_fn_name",
-        default="weighted_average",
-        choices=["weighted_average", "latest_only", "average", "conservative"],
+        default="crossfade",
+        choices=["crossfade", "weighted_average", "latest_only", "average", "conservative"],
         help="重叠动作块的融合方式。",
     )
     parser.add_argument("--policy_hz", type=float, default=30.0, help="动作队列消费频率（默认 30Hz，与录制频率一致）。")
@@ -378,6 +378,16 @@ def raw_policy_observation(
     return raw
 
 
+def warn_start_joint_deviation(observations, env) -> None:
+    robot = env.scene["robot"]
+    delta = (observations["policy"]["joint_pos"] - robot.data.default_joint_pos).abs()
+    flat_index = int(delta.argmax().item())
+    difference = float(delta.flatten()[flat_index].item())
+    if difference > 0.30:
+        joint = robot.joint_names[flat_index % delta.shape[-1]]
+        print(f"[起始姿态警告] {joint} 偏差 {difference:.3f} rad > 0.30 rad；继续执行", flush=True)
+
+
 def hold_current_joint_action(observations: dict[str, Any], device: str) -> torch.Tensor:
     return observations["policy"]["joint_pos"].detach().to(device=device, dtype=torch.float32).clone()
 
@@ -508,6 +518,7 @@ def main() -> None:
                 print(f"[策略客户端] 场景已重置：结果={reset_reason}，等待再次按 B", flush=True)
 
             if start_requested and not policy_active and not start_pending:
+                warn_start_joint_deviation(observations, env)
                 client.reset()
                 expected_chunk_count = client.received_chunks + 1
                 client.send_observation(

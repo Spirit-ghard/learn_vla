@@ -102,7 +102,10 @@ class IsaacLabAsyncPolicyClient:
         self.timeout_s = timeout_s
         self.actions_per_chunk = actions_per_chunk
         self.chunk_size_threshold = chunk_size_threshold
-        self.aggregate_fn = AGGREGATE_FUNCTIONS[aggregate_fn_name]
+        self.aggregate_fn_name = aggregate_fn_name
+        self.aggregate_fn = AGGREGATE_FUNCTIONS.get(aggregate_fn_name)
+        if aggregate_fn_name != "crossfade" and self.aggregate_fn is None:
+            raise ValueError(f"Unknown aggregation: {aggregate_fn_name}")
         self.camera_keys = list(camera_keys or ("front", "wrist"))
 
         self.action_queue: Queue[TimedAction] = Queue()
@@ -356,11 +359,18 @@ class IsaacLabAsyncPolicyClient:
         with self.latest_action_lock:
             latest_action = self.latest_action
 
+        overlap_idx = 0
         for new_action in incoming_actions:
             if new_action.timestep <= latest_action:
                 continue
             if new_action.timestep in current_actions:
-                new_action.action = self.aggregate_fn(current_actions[new_action.timestep], new_action.action)
+                old_action = current_actions[new_action.timestep]
+                if self.aggregate_fn_name == "crossfade":
+                    w_new = min(1.0, (overlap_idx + 1) / 9.0)
+                    new_action.action = (1.0 - w_new) * old_action + w_new * new_action.action
+                else:
+                    new_action.action = self.aggregate_fn(old_action, new_action.action)
+                overlap_idx += 1
             future_queue.put(new_action)
 
         with self.action_queue_lock:

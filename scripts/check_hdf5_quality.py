@@ -83,7 +83,19 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="同时打印正常的 episode（默认只打印异常）。",
     )
+    parser.add_argument("paths", nargs="*", type=Path, help="待检测文件，也可使用 --input")
+    parser.add_argument("--task", choices=["fruits", "table"], default="fruits")
+    parser.add_argument("--expected_init_pos", default="0.026,-1.664,1.492,1.016,-0.041,-0.019",
+                        help="按关节顺序的六个逗号分隔弧度值；空字符串跳过场景对齐")
     args = parser.parse_args()
+    args.input = (args.input or []) + args.paths
+    try:
+        args.expected_init_pos = ([float(v) for v in args.expected_init_pos.split(",")]
+                                  if args.expected_init_pos and args.task != "table" else None)
+    except ValueError:
+        parser.error("--expected_init_pos 应为六个逗号分隔数值")
+    if args.expected_init_pos is not None and len(args.expected_init_pos) != 6:
+        parser.error("--expected_init_pos 必须包含六个关节值")
 
     if not args.input:
         existing = _discover_hdf5_files()
@@ -328,6 +340,34 @@ def check_episode(demo_name: str, grp: Any, args: argparse.Namespace) -> tuple[l
     return fails, warns
 
 
+def check_initial_states(initial_states, args) -> list[str]:
+    if not initial_states:
+        return []
+    names, states = zip(*initial_states)
+    states = np.stack(states)
+    mean = states.mean(axis=0)
+    deviations = np.abs(states - mean).max(axis=1)
+    mean_rounded = [round(float(x), 4) for x in mean]
+    max_ep_idx = int(deviations.argmax())
+    print(
+        f"[第0帧起始姿态] 均值={mean_rounded} | "
+        f"单条最大偏离={deviations[max_ep_idx]:.4f} rad ({names[max_ep_idx]})"
+    )
+    warnings = []
+    for name, deviation in zip(names, deviations):
+        if args.verbose or deviation > 0.30:
+            print(f"  {name}: 相对均值最大单关节差={deviation:.4f} rad")
+        if deviation > 0.30:
+            warnings.append(f"{name} 起始姿态不一致：{deviation:.4f} rad > 0.30 rad")
+    if args.expected_init_pos is not None:
+        delta = np.abs(mean - args.expected_init_pos)
+        joint = int(delta.argmax())
+        print(f"[场景起始姿态对齐] 最大偏差={delta[joint]:.4f} rad ({SO101_JOINT_NAMES[joint]})")
+        if delta[joint] > 0.30:
+            warnings.append(f"!!! 场景起始姿态不匹配：{SO101_JOINT_NAMES[joint]} 差 {delta[joint]:.4f} rad !!!")
+    return warnings
+
+
 def check_file(path: Path, args: argparse.Namespace) -> tuple[int, int, int]:
     import h5py
 
@@ -368,10 +408,13 @@ def check_file(path: Path, args: argparse.Namespace) -> tuple[int, int, int]:
             for msg in file_warns:
                 print(f"  [WARN] {msg}")
 
+        initial_states = []
         printed_header = bool(file_fails or file_warns)
         for demo_name in demo_names:
             total_eps += 1
             fails, warns = check_episode(demo_name, data_grp[demo_name], args)
+            if not fails:
+                initial_states.append((demo_name, np.asarray(data_grp[demo_name]["observation/state"][0])))
             if fails:
                 fail_eps += 1
             elif warns:
@@ -390,6 +433,11 @@ def check_file(path: Path, args: argparse.Namespace) -> tuple[int, int, int]:
                         print(f"    - FAIL: {msg}")
                     for msg in warns:
                         print(f"    - WARN: {msg}")
+
+        initial_warns = check_initial_states(initial_states, args)
+        file_warns.extend(initial_warns)
+        for warning in initial_warns:
+            print(f"[WARN] {warning}")
 
     if fail_eps == 0 and warn_eps == 0 and not file_fails and not file_warns:
         print(f"[质检通过] {path.name}：共 {total_eps} 条 episode，全部正常（0 FAIL / 0 WARN）")
