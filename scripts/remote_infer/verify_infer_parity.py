@@ -27,7 +27,6 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from serve_lerobot_policy import (  # noqa: E402
-    configure_cloud_hf_env,
     create_policy_server,
     infer_checkpoint_contract,
     resolve_checkpoint,
@@ -94,7 +93,6 @@ def _tensor_image_to_uint8_hwc(img_tensor) -> np.ndarray:
 
 
 def main() -> None:
-    configure_cloud_hf_env()
     args = parse_args()
 
     import torch

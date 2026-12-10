@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import io
 import json
-import os
 import pickle
 from collections.abc import Iterator
 from concurrent import futures
@@ -23,21 +22,9 @@ import grpc
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parents[1]
 CLOUD_CKPT_DIR = Path("/root/gpufree-data/remote_infer_ckpt")
-CLOUD_HF_CACHE_DIR = Path("/root/gpufree-data/hf_cache")
 LOCAL_CKPT_DIR = SCRIPT_DIR / "checkpoints"
 DEFAULT_CKPT_DIR = CLOUD_CKPT_DIR if CLOUD_CKPT_DIR.exists() else LOCAL_CKPT_DIR
 LANGUAGE_CONDITIONED_POLICIES = frozenset({"smolvla", "pi0", "pi05", "groot", "xvla"})
-
-
-def configure_cloud_hf_env() -> None:
-    """在云端存在离线 HF 缓存时自动清理代理并启用离线缓存。"""
-    if not CLOUD_HF_CACHE_DIR.is_dir():
-        return
-    for key in ("ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"):
-        os.environ.pop(key, None)
-    os.environ.setdefault("HF_HOME", str(CLOUD_HF_CACHE_DIR))
-    os.environ.setdefault("HUGGINGFACE_HUB_CACHE", str(CLOUD_HF_CACHE_DIR / "hub"))
-    os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 
 def parse_args() -> argparse.Namespace:
@@ -432,7 +419,6 @@ def create_policy_server(config, *, ckpt_dir: Path, fixed_policy_path: Path | No
 
 
 def main() -> None:
-    configure_cloud_hf_env()
     from lerobot.async_inference.configs import PolicyServerConfig
     from lerobot.transport import services_pb2_grpc
 
@@ -456,15 +442,19 @@ def main() -> None:
         raise RuntimeError(f"无法将 gRPC 服务绑定到 {config.host}:{config.port}。")
 
     if args.policy_path is not None:
-        ckpt_info = f"固定权重={args.policy_path}"
+        print(
+            f"[策略服务端] 已启动：监听地址={config.host}:{bound_port} 策略频率={config.fps}Hz 固定权重={args.policy_path}",
+            flush=True,
+        )
     else:
         available = list_available_ckpt_ids(args.ckpt_dir)
-        ckpt_info = f"权重目录={args.ckpt_dir} 可用ID={available}"
-
-    print(
-        f"[策略服务端] 已启动：监听地址={config.host}:{bound_port} 策略频率={config.fps}Hz {ckpt_info}",
-        flush=True,
-    )
+        print(
+            f"[策略服务端] 已启动：监听地址={config.host}:{bound_port} 策略频率={config.fps}Hz\n"
+            f"  权重目录：{args.ckpt_dir}\n"
+            f"  当前可选 --id（共 {len(available)} 个）："
+            + ("\n    - " + "\n    - ".join(available) if available else "（暂无，请先挂载 checkpoint）"),
+            flush=True,
+        )
     server.start()
     try:
         server.wait_for_termination()

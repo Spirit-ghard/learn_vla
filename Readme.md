@@ -31,6 +31,16 @@
 
 ## 二、远程服务器推理（标准流程）
 
+### 关键路径与配置文件速查
+
+| 用途 | 路径 | 说明 |
+| :--- | :--- | :--- |
+| **云端可选权重目录（查 `--id`）** | `/root/gpufree-data/remote_infer_ckpt/` | 云端 `ls -1` 查看全部可用 `--id`；`serve_lerobot_policy.py` 启动时也会逐行打印 |
+| **远程 SSH 密码与连接配置（本机）** | `configs/remote_policy_server_config.py` | 私有文件已 `.gitignore`（模板见 `remote_policy_server_config.example.py`），重建实例时改 `host / port / password` |
+| **Leader 机械臂标定文件（本机）** | `configs/so101_leader_calibration.json` | 真实 SO101 Leader 遥操与录制自动读取的 6 关节标定 |
+| **云端预训练离线缓存** | `/root/gpufree-data/hf_cache` | 预存 `smolvla_base` / `SmolVLM2`，由云端 `/root/.bashrc` 导出环境变量 |
+| **云端训练输出与离线 WandB** | `/root/gpufree-data/outputs/<job_name>/` | `checkpoints/` 存权重，`wandb/offline-run-*` 存离线训练曲线日志 |
+
 ### 1. 云端启动 Policy Server（Python 3.12 `lerobot05` 环境）
 
 服务端默认自动扫描 `/root/gpufree-data/remote_infer_ckpt` 下的权重目录，并从权重内的 `config.json` / `train_config.json` 自动解析策略类型、chunk 长度与相机映射：

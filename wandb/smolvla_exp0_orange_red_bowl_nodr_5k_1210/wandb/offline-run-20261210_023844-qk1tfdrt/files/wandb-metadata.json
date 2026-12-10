@@ -1,0 +1,58 @@
+{
+  "os":  "Linux-5.15.0-168-generic-x86_64-with-glibc2.39",
+  "python":  "CPython 3.12.14",
+  "startedAt":  "2026-12-09T18:38:44.473959Z",
+  "args":  [
+    "--policy.path=/root/gpufree-data/hf_cache/smolvla_base",
+    "--policy.empty_cameras=1",
+    "--policy.push_to_hub=false",
+    "--policy.device=cuda",
+    "--dataset.repo_id=local/exp0_orange_red_bowl_nodr_13eps_1210",
+    "--dataset.root=/root/gpufree-data/lwh_lerobot_data/exp0_orange_red_bowl_nodr_13eps_1210",
+    "--dataset.video_backend=pyav",
+    "--rename_map={\"observation.images.front\": \"observation.images.camera1\", \"observation.images.wrist\": \"observation.images.camera2\"}",
+    "--batch_size=32",
+    "--num_workers=4",
+    "--steps=5000",
+    "--log_freq=100",
+    "--save_freq=500",
+    "--eval_freq=0",
+    "--wandb.enable=true",
+    "--wandb.mode=offline",
+    "--wandb.project=so101_smolvla",
+    "--output_dir=/root/gpufree-data/outputs/smolvla_exp0_orange_red_bowl_nodr_5k_1210",
+    "--job_name=smolvla_exp0_orange_red_bowl_nodr_5k_1210"
+  ],
+  "program":  "/root/gpufree-data/lerobot05/bin/lerobot-train",
+  "git":  {
+    "remote":  "https://github.com/Spirit-ghard/learn_vla.git",
+    "commit":  "8c8f25bb78df3fea3c8c44468b50b7927e5514af"
+  },
+  "root":  "/root/gpufree-data/outputs/smolvla_exp0_orange_red_bowl_nodr_5k_1210",
+  "host":  "gpufree-container",
+  "executable":  "/root/gpufree-data/lerobot05/bin/python",
+  "cpu_count":  64,
+  "cpu_count_logical":  128,
+  "gpu":  "NVIDIA GeForce RTX 4090",
+  "gpu_count":  1,
+  "disk":  {
+    "/":  {
+      "total":  "31526391808",
+      "used":  "4584062976"
+    }
+  },
+  "memory":  {
+    "total":  "540684165120"
+  },
+  "gpu_nvidia":  [
+    {
+      "name":  "NVIDIA GeForce RTX 4090",
+      "memoryTotal":  "25757220864",
+      "cudaCores":  16384,
+      "architecture":  "Ada",
+      "uuid":  "GPU-b27348ec-c62c-6233-268e-870b28bc60c5"
+    }
+  ],
+  "cudaVersion":  "13.0",
+  "writerId":  "bco1xgb7m97qv1o25r0plh0z1tf4nc2g"
+}
