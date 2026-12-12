@@ -100,6 +100,47 @@ def _set_quat_xform_op(prim, quat_wxyz: tuple[float, float, float, float], preci
     op.Set(Gf.Quatd(w, Gf.Vec3d(x, y, z)))
 
 
+def randomize_object_slots(
+    env: ManagerBasedEnv,
+    env_ids: torch.Tensor,
+    *,
+    object_names: Sequence[str] = ("banana", "strawberry", "orange", "starfruit"),
+    slot_centers_xy: Sequence[tuple[float, float]],
+    xy_jitter_m: float = 0.015,
+    yaw_jitter_rad: float = math.radians(20.0),
+) -> None:
+    """将多个抓取物体随机洗牌分配到安全槽位并叠加 XY/Yaw 微扰，破除固定坐标捷径。"""
+    if len(env_ids) == 0:
+        return
+    if len(slot_centers_xy) < len(object_names):
+        raise ValueError(f"槽位数量 ({len(slot_centers_xy)}) 少于物体数量 ({len(object_names)})")
+
+    env_id_list = env_ids.tolist()
+    origins = env.scene.env_origins[env_ids]
+    num_reset = len(env_id_list)
+    assignments = [random.sample(list(slot_centers_xy), len(object_names)) for _ in range(num_reset)]
+
+    for obj_idx, obj_name in enumerate(object_names):
+        if obj_name not in env.scene.rigid_objects:
+            continue
+        asset = env.scene.rigid_objects[obj_name]
+        root_states = asset.data.default_root_state[env_ids].clone()
+
+        for row_idx in range(num_reset):
+            slot_x, slot_y = assignments[row_idx][obj_idx]
+            root_states[row_idx, 0] = origins[row_idx, 0] + slot_x + random.uniform(-xy_jitter_m, xy_jitter_m)
+            root_states[row_idx, 1] = origins[row_idx, 1] + slot_y + random.uniform(-xy_jitter_m, xy_jitter_m)
+            root_states[row_idx, 2] = origins[row_idx, 2] + root_states[row_idx, 2]
+
+            base_q = tuple(float(v) for v in root_states[row_idx, 3:7].tolist())
+            yaw_deg = math.degrees(random.uniform(-yaw_jitter_rad, yaw_jitter_rad))
+            new_q = _quat_mul(_quat_from_euler_xyz_deg(0.0, 0.0, yaw_deg), base_q)
+            root_states[row_idx, 3:7] = torch.tensor(new_q, device=root_states.device, dtype=root_states.dtype)
+
+        root_states[:, 7:] = 0.0
+        asset.write_root_state_to_sim(root_states, env_ids=env_ids)
+
+
 def randomize_lighting(
     env: ManagerBasedEnv,
     env_ids: torch.Tensor,

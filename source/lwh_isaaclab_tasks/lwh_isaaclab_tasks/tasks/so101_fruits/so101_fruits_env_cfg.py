@@ -59,13 +59,20 @@ SO101_FRUITS_REST_JOINT_POS = {
 # 桌面上表面高度
 table_top_z = 0.04
 
-# 4 个抓取物体初始位姿（按 UI 实调位置与朝向对齐）
+# 4 个抓取物体初始位姿（按 UI 实调位置与朝向对齐；开启 DR 时在 4 个槽位间随机洗牌）
 GRASP_OBJECT_NAMES = ("banana", "strawberry", "orange", "starfruit")
 banana_init_pos = (0.148, -0.395, table_top_z + 0.002)
 banana_init_rot_xyz_deg = (0.0, 0.0, 36.554)
 strawberry_init_pos = (0.420, -0.305, table_top_z + 0.002)
 orange_init_pos = (0.25, -0.35741, table_top_z + 0.002)
 starfruit_init_pos = (0.33634, -0.31, table_top_z + 0.002)
+GRASP_SLOT_CENTERS_XY = (
+    (banana_init_pos[0], banana_init_pos[1]),
+    (orange_init_pos[0], orange_init_pos[1]),
+    (starfruit_init_pos[0], starfruit_init_pos[1]),
+    (strawberry_init_pos[0], strawberry_init_pos[1]),
+)
+grasp_object_xy_jitter_m = 0.015
 grasp_object_yaw_jitter_rad = math.radians(20.0)
 
 # 2 个纯色塑料碗（红色 + 蓝色，8.8 cm × 4.2 cm 实拍同款比例）
@@ -355,56 +362,15 @@ class LwhSO101FruitsEventCfg:
     """默认 reset 行为：恢复场景并小幅随机化 4 个抓取物体的位置与朝向。"""
 
     reset_all = EventTerm(func=mdp.reset_scene_to_default, mode="reset")
-    randomize_banana = EventTerm(
-        func=mdp.reset_root_state_uniform,
+    # 4 种水果在 4 个安全槽位间随机洗牌 + ±1.5cm XY / ±20° Yaw 微扰（破除固定坐标捷径）
+    randomize_object_slots = EventTerm(
+        func=dr_utils.randomize_object_slots,
         mode="reset",
         params={
-            "pose_range": {
-                "x": (-0.02, 0.02),
-                "y": (-0.02, 0.02),
-                "yaw": (-grasp_object_yaw_jitter_rad, grasp_object_yaw_jitter_rad),
-            },
-            "velocity_range": {},
-            "asset_cfg": SceneEntityCfg("banana"),
-        },
-    )
-    randomize_strawberry = EventTerm(
-        func=mdp.reset_root_state_uniform,
-        mode="reset",
-        params={
-            "pose_range": {
-                "x": (-0.02, 0.02),
-                "y": (-0.02, 0.02),
-                "yaw": (-grasp_object_yaw_jitter_rad, grasp_object_yaw_jitter_rad),
-            },
-            "velocity_range": {},
-            "asset_cfg": SceneEntityCfg("strawberry"),
-        },
-    )
-    randomize_orange = EventTerm(
-        func=mdp.reset_root_state_uniform,
-        mode="reset",
-        params={
-            "pose_range": {
-                "x": (-0.02, 0.02),
-                "y": (-0.02, 0.02),
-                "yaw": (-grasp_object_yaw_jitter_rad, grasp_object_yaw_jitter_rad),
-            },
-            "velocity_range": {},
-            "asset_cfg": SceneEntityCfg("orange"),
-        },
-    )
-    randomize_starfruit = EventTerm(
-        func=mdp.reset_root_state_uniform,
-        mode="reset",
-        params={
-            "pose_range": {
-                "x": (-0.02, 0.02),
-                "y": (-0.02, 0.02),
-                "yaw": (-grasp_object_yaw_jitter_rad, grasp_object_yaw_jitter_rad),
-            },
-            "velocity_range": {},
-            "asset_cfg": SceneEntityCfg("starfruit"),
+            "object_names": GRASP_OBJECT_NAMES,
+            "slot_centers_xy": GRASP_SLOT_CENTERS_XY,
+            "xy_jitter_m": grasp_object_xy_jitter_m,
+            "yaw_jitter_rad": grasp_object_yaw_jitter_rad,
         },
     )
 
@@ -514,10 +480,7 @@ class LwhSO101FruitsEnvCfg(ManagerBasedRLEnvCfg):
         if enabled:
             return
         for term_name in (
-            "randomize_banana",
-            "randomize_strawberry",
-            "randomize_orange",
-            "randomize_starfruit",
+            "randomize_object_slots",
             "dr_lighting",
             "dr_table_appearance",
             "dr_camera_poses",
