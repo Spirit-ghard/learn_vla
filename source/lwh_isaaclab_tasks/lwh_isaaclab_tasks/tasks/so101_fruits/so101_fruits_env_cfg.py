@@ -408,10 +408,12 @@ class LwhSO101FruitsEventCfg:
         },
     )
 
-    # 5 项轻量级 Sim2Real reset DR（默认开启，可经 set_domain_randomization(False) 关闭对照）
+    # 4 项轻量级 Sim2Real reset DR（默认开启，可经 set_domain_randomization(False) 关闭对照）
+    # 说明：dr_camera_poses 默认关闭（None），避免小样本人工种子采集期出现“物体移动 vs 相机晃动”手眼映射歧义；
+    # 相机外参微扰留待 Exp 3 离线 1-to-N 多视角重渲染时按需开启（同一真实动作配多视角画面）。
     dr_lighting = EventTerm(func=dr_utils.randomize_lighting, mode="reset")
     dr_table_appearance = EventTerm(func=dr_utils.randomize_table_appearance, mode="reset")
-    dr_camera_poses = EventTerm(func=dr_utils.randomize_camera_poses, mode="reset")
+    dr_camera_poses: EventTerm | None = None
     dr_props_appearance = EventTerm(func=dr_utils.randomize_props_appearance, mode="reset")
     dr_object_physics = EventTerm(
         func=dr_utils.randomize_rigid_object_physics,

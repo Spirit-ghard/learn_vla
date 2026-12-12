@@ -210,10 +210,10 @@ def randomize_camera_poses(
     env_ids: torch.Tensor,
     *,
     camera_rel_paths: dict[str, str] | None = None,
-    pos_jitter_m: float = 0.012,
-    rot_jitter_deg: float = 2.5,
+    pos_jitter_m: float = 0.005,
+    rot_jitter_deg: float = 1.0,
 ) -> None:
-    """DR-3：在基准局部外参上叠加微小位置/姿态扰动，模拟真机相机支架误差。"""
+    """DR-3：在基准局部外参上叠加小幅位置/姿态扰动，模拟外置相机支架误差（默认仅扰动 front，不扰动固连的 wrist）。"""
     from pxr import Gf
 
     stage = _get_stage()
@@ -223,7 +223,6 @@ def randomize_camera_poses(
     if camera_rel_paths is None:
         camera_rel_paths = {
             "front": "Robot/base/front_camera",
-            "wrist": "Robot/gripper/wrist_camera",
         }
 
     for cam_name, rel_path in camera_rel_paths.items():

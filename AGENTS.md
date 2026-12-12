@@ -78,7 +78,7 @@ Two independent tasks coexist, selectable via short aliases (`scripts/sim_helper
 
 ## 5. User Preferences & Guardrails
 
-- **Communication**: Concise Chinese replies with clickable `file://` links; provide copy-pasteable commands without unnecessary complexity.
+- **Communication**: Concise Chinese replies with clickable `file://` links; provide copy-pasteable commands without unnecessary complexity, and ALWAYS include `cd /home/a/lwh_code/lwh_robot_learning` (or `cd /root/gpufree-data/lwh_robot_learning` on remote) at the start so the user can paste and run directly from any directory.
 - **Code Style**: Clean, readable, minimal defensive bloat; always verify physics/scripts/tests before declaring work finished.
 - **Safety**: Never delete/overwrite existing `datasets/` or `checkpoints/` (local or cloud `/root/gpufree-data/`); never commit `configs/remote_policy_server_config.py` or expose credentials.
-- **Training Default**: Always default `--save_freq=500` for `lerobot-train` commands (note: watch `/root/gpufree-data` disk space on long 20k runs).
+- **Training Default**: Always default `--save_freq=500` for `lerobot-train` commands (note: watch `/root/gpufree-data` disk space on long 20k runs). Every model's training command/script MUST support sliding-window early stopping + delayed auto-shutdown (default 10 min) via `scripts/remote_infer/train_with_early_stop.py`. Before handing a remote training command to the user, ALWAYS run a quick smoke launch on the remote server to verify it starts and steps cleanly without errors, then kill/stop the test process and remove the temporary output directory so the user can paste and run the exact verified command cleanly on the server.
