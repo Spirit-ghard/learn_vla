@@ -47,7 +47,7 @@ def parse_args(argv: Sequence[str]) -> tuple[argparse.Namespace, list[str]]:
     parser = argparse.ArgumentParser(description="为 lerobot-train 提供滑动窗口早停与延时关机。")
     parser.add_argument("--min_steps", type=int, default=2000, help="早停生效前的最小训练步数（默认 2000）。")
     parser.add_argument("--window_logs", type=int, default=5, help="每个统计窗口包含的 log 次数（默认 5，配合 log_freq=100 即 500 步）。")
-    parser.add_argument("--patience", type=int, default=4, help="连续多少个窗口无明显下降后触发早停（默认 4，即 2000 步）。")
+    parser.add_argument("--patience", type=int, default=2, help="连续多少个窗口无明显下降后触发早停（默认 2，即 1000 步）。")
     parser.add_argument("--min_delta", type=float, default=0.002, help="判定为有效下降的最小绝对 loss 降幅（默认 0.002）。")
     parser.add_argument("--min_rel_delta", type=float, default=0.0, help="可选：最小相对降幅比例（如 0.02 表示 2%%，默认 0 关闭）。")
     parser.add_argument("--log_freq", type=int, default=None, help="训练 log_freq；留空时自动从训练命令中解析，默认 100。")

@@ -25,10 +25,10 @@ def prop_usd_path(name: str) -> str:
 def make_rigid_mesh_spawner(
     *,
     mass: float = 0.04,
-    static_friction: float = 1.0,
-    dynamic_friction: float = 0.8,
-    linear_damping: float = 0.3,
-    angular_damping: float = 1.5,
+    static_friction: float = 0.45,
+    dynamic_friction: float = 0.35,
+    linear_damping: float = 0.05,
+    angular_damping: float = 0.15,
     max_depenetration_velocity: float = 0.5,
     contact_offset: float = 0.002,
     rest_offset: float = 0.0,
@@ -92,7 +92,7 @@ def make_rigid_mesh_spawner(
             static_friction=static_friction,
             dynamic_friction=dynamic_friction,
             restitution=0.0,
-            friction_combine_mode="max",
+            friction_combine_mode="average",
         )
         mat_cfg.func(mat_path, mat_cfg)
         bind_physics_material(prim_path, mat_path)

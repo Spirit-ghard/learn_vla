@@ -26,10 +26,10 @@ def spawn_so101(prim_path, cfg, translation=None, orientation=None) -> Usd.Prim:
     prim = spawn_from_usd(prim_path, cfg, translation, orientation)
     material_path = f"{prim_path}/gripper_physics_material"
     material_cfg = sim_utils.RigidBodyMaterialCfg(
-        static_friction=1.2,
-        dynamic_friction=1.0,
+        static_friction=0.55,
+        dynamic_friction=0.45,
         restitution=0.0,
-        friction_combine_mode="max",
+        friction_combine_mode="average",
     )
     material_cfg.func(material_path, material_cfg)
     for link_name in ("gripper", "jaw"):
