@@ -21,6 +21,7 @@ _BASE_COLOR_CACHE: dict[str, tuple[float, float, float]] = {}
 _BASE_CAMERA_XFORM_CACHE: dict[str, tuple[tuple[float, float, float], tuple[float, float, float, float], str]] = {}
 _BASE_MASS_CACHE: dict[int, torch.Tensor] = {}
 _BASE_INERTIA_CACHE: dict[int, torch.Tensor] = {}
+_BALANCED_SLOT_BAGS: dict[tuple[int, int, int, int], list[list[int]]] = {}
 
 
 def _quat_from_euler_xyz_deg(roll_deg: float, pitch_deg: float, yaw_deg: float) -> tuple[float, float, float, float]:
@@ -100,6 +101,25 @@ def _set_quat_xform_op(prim, quat_wxyz: tuple[float, float, float, float], preci
     op.Set(Gf.Quatd(w, Gf.Vec3d(x, y, z)))
 
 
+def _next_balanced_slot_indices(env_key: int, env_id: int, num_objects: int, num_slots: int) -> list[int]:
+    """用随机拉丁方阵洗牌袋分配槽位：每 num_slots 次 reset，每个物体精确覆盖所有槽位各 1 次。"""
+    bag_key = (env_key, env_id, num_objects, num_slots)
+    bag = _BALANCED_SLOT_BAGS.get(bag_key)
+    if not bag:
+        col_perm = list(range(num_slots))
+        row_perm = list(range(num_objects))
+        random.shuffle(col_perm)
+        random.shuffle(row_perm)
+        # 拉丁方阵：shift=0..num_slots-1 保证每物体（每行）各命中全部槽位恰好 1 次，且同帧无碰撞。
+        bag = [
+            [col_perm[(row_perm[obj_idx] + shift) % num_slots] for obj_idx in range(num_objects)]
+            for shift in range(num_slots)
+        ]
+        random.shuffle(bag)
+        _BALANCED_SLOT_BAGS[bag_key] = bag
+    return bag.pop()
+
+
 def randomize_object_slots(
     env: ManagerBasedEnv,
     env_ids: torch.Tensor,
@@ -108,17 +128,27 @@ def randomize_object_slots(
     slot_centers_xy: Sequence[tuple[float, float]],
     xy_jitter_m: float = 0.015,
     yaw_jitter_rad: float = math.radians(20.0),
+    balanced: bool = True,
 ) -> None:
-    """将多个抓取物体随机洗牌分配到安全槽位并叠加 XY/Yaw 微扰，破除固定坐标捷径。"""
+    """将多个抓取物体分配到安全槽位并叠加 XY/Yaw 微扰；默认启用均衡洗牌袋避免小样本偏科。"""
     if len(env_ids) == 0:
         return
-    if len(slot_centers_xy) < len(object_names):
-        raise ValueError(f"槽位数量 ({len(slot_centers_xy)}) 少于物体数量 ({len(object_names)})")
+    num_objects = len(object_names)
+    num_slots = len(slot_centers_xy)
+    if num_slots < num_objects:
+        raise ValueError(f"槽位数量 ({num_slots}) 少于物体数量 ({num_objects})")
 
     env_id_list = env_ids.tolist()
     origins = env.scene.env_origins[env_ids]
     num_reset = len(env_id_list)
-    assignments = [random.sample(list(slot_centers_xy), len(object_names)) for _ in range(num_reset)]
+    if balanced:
+        env_key = id(env)
+        assignments = [
+            [slot_centers_xy[idx] for idx in _next_balanced_slot_indices(env_key, env_id, num_objects, num_slots)]
+            for env_id in env_id_list
+        ]
+    else:
+        assignments = [random.sample(list(slot_centers_xy), num_objects) for _ in range(num_reset)]
 
     for obj_idx, obj_name in enumerate(object_names):
         if obj_name not in env.scene.rigid_objects:
