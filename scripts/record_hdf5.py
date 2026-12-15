@@ -428,6 +428,8 @@ def main() -> None:
         antialiasing_mode=args_cli.teleop_antialiasing_mode,
         rendering_mode=args_cli.teleop_rendering_mode,
         enable_dr=not args_cli.no_dr,
+        enable_visual_dr=not args_cli.no_visual_dr,
+        num_slots=args_cli.num_slots,
     )
 
     env = gym.make(args_cli.task, cfg=env_cfg).unwrapped

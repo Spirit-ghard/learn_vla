@@ -490,6 +490,28 @@ class LwhSO101FruitsEnvCfg(ManagerBasedRLEnvCfg):
             if hasattr(self.events, term_name):
                 setattr(self.events, term_name, None)
 
+    def set_visual_dr(self, enabled: bool) -> None:
+        """仅开关外观/环境 DR（光照、桌面色差、物体明暗、相机扰动），保留槽位洗牌与物理参数。"""
+        if enabled:
+            return
+        for term_name in ("dr_lighting", "dr_table_appearance", "dr_props_appearance", "dr_camera_poses"):
+            if hasattr(self.events, term_name):
+                setattr(self.events, term_name, None)
+
+    def set_num_slots(self, num_slots: int, *, target_object: str = "orange") -> None:
+        """设置槽位随机模式：4=全 4 槽位拉丁方阵均衡；2=Slot 0 与 Slot 2 严格 1:1 互换且保留其余 3 个水果。"""
+        if num_slots not in (2, 4):
+            raise ValueError(f"num_slots 仅支持 2 或 4，收到：{num_slots}")
+        term = getattr(self.events, "randomize_object_slots", None)
+        if term is None:
+            return
+        if num_slots == 2:
+            term.params["target_object"] = target_object
+            term.params["target_slot_indices"] = (0, 2)
+        else:
+            term.params.pop("target_object", None)
+            term.params.pop("target_slot_indices", None)
+
     def use_teleop_device(self, teleop_device: str) -> None:
         """按设备填充动作空间；键盘走 IK，真实 SO101 Leader 走关节位置。"""
         self.sync_physx_gpu_buffers()

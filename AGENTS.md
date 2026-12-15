@@ -73,7 +73,7 @@ Two independent tasks coexist, selectable via short aliases (`scripts/sim_helper
 4. **Layout & Occlusion Note**:
    - Under `front` top-down camera, the yellow SO101 arm occupies `x ≈ [0.30, 0.40]` at zero pose. Keeping graspable objects on the left (`x ∈ [0.14, 0.25]`) and containers on the right (`x ∈ [0.49, 0.53]`) avoids occlusion (`blue_cube` at `x=0.25` can slightly clip the elbow at `+0.02` jitter — shift left ~2 cm if collecting `blue_cube` tasks).
 5. **Hardware Check**:
-   - Check serial arm: `ls -la /dev/ttyACM* /dev/ttyUSB*` or `lerobot-find-port`; fix permission with `sudo chmod 666 /dev/ttyACM0`.
+   - Default SO101 Leader serial port: **`/dev/ttyACM1`** (`scripts/sim_helpers.py --leader_port` defaults to `/dev/ttyACM1`). Check serial arm: `ls -la /dev/ttyACM* /dev/ttyUSB*` or `lerobot-find-port`; fix permission with `sudo chmod 666 /dev/ttyACM1`.
    - Preview real USB wrist camera without VRAM overhead: `v4l2-ctl --list-devices` + `ffplay -f v4l2 -video_size 640x480 -framerate 30 /dev/videoX`.
 
 ## 5. User Preferences & Guardrails

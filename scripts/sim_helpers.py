@@ -87,6 +87,8 @@ def configure_sim_env_cfg(
     rendering_mode: str | None = None,
     disable_timeout: bool = True,
     enable_dr: bool = True,
+    enable_visual_dr: bool = True,
+    num_slots: int = 4,
 ) -> None:
     """按运行参数统一裁剪相机、地面、渲染间隔和超时配置。"""
     cameras_to_remove = {
@@ -118,6 +120,11 @@ def configure_sim_env_cfg(
 
     if not enable_dr and hasattr(env_cfg, "set_domain_randomization"):
         env_cfg.set_domain_randomization(False)
+    else:
+        if not enable_visual_dr and hasattr(env_cfg, "set_visual_dr"):
+            env_cfg.set_visual_dr(False)
+        if hasattr(env_cfg, "set_num_slots"):
+            env_cfg.set_num_slots(num_slots)
 
     if hasattr(env_cfg, "sync_physx_gpu_buffers"):
         env_cfg.sync_physx_gpu_buffers()
@@ -159,7 +166,19 @@ def add_teleop_args(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="关闭全部 reset 随机化（含物体位姿与 5 项 Sim2Real DR，每次重置为完全固定的默认场景）。",
     )
-    parser.add_argument("--leader_port", default="/dev/ttyACM0", help="SO101 Leader 串口。")
+    parser.add_argument(
+        "--no_visual_dr",
+        action="store_true",
+        help="仅关闭光照/桌面/材质外观 DR，保留槽位洗牌与物理参数。",
+    )
+    parser.add_argument(
+        "--num_slots",
+        type=int,
+        default=4,
+        choices=[2, 4],
+        help="槽位随机模式（仅 fruits 场景生效）：4=全 4 槽位拉丁方阵均衡；2=Slot 0 与 Slot 2 严格 1:1 互换并保留其余 3 个水果。",
+    )
+    parser.add_argument("--leader_port", default="/dev/ttyACM1", help="SO101 Leader 串口（默认 /dev/ttyACM1）。")
     parser.add_argument("--leader_calibration", default=None, help="SO101 Leader 标定 JSON 路径。")
     parser.add_argument("--leader_id", default=None, help="LeRobot 缓存中的 Leader 标定 ID。")
     parser.add_argument("--leader_start_immediately", action="store_true", help="启动后立即进入激活状态。")

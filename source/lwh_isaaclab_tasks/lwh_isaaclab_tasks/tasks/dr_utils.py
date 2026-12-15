@@ -22,6 +22,7 @@ _BASE_CAMERA_XFORM_CACHE: dict[str, tuple[tuple[float, float, float], tuple[floa
 _BASE_MASS_CACHE: dict[int, torch.Tensor] = {}
 _BASE_INERTIA_CACHE: dict[int, torch.Tensor] = {}
 _BALANCED_SLOT_BAGS: dict[tuple[int, int, int, int], list[list[int]]] = {}
+_TARGET_SLOT_BAGS: dict[tuple[int, int, tuple[int, ...]], list[int]] = {}
 
 
 def _quat_from_euler_xyz_deg(roll_deg: float, pitch_deg: float, yaw_deg: float) -> tuple[float, float, float, float]:
@@ -120,6 +121,39 @@ def _next_balanced_slot_indices(env_key: int, env_id: int, num_objects: int, num
     return bag.pop()
 
 
+def _next_target_slot_assignment(
+    env_key: int,
+    env_id: int,
+    object_names: Sequence[str],
+    num_slots: int,
+    target_object: str,
+    target_slot_indices: Sequence[int],
+    balanced: bool,
+) -> list[int]:
+    """将目标物体限定在指定槽位集合内（默认均衡 1:1 交替），其余物体随机占满剩余槽位。"""
+    if target_object not in object_names:
+        raise ValueError(f"target_object={target_object!r} 不在 object_names={list(object_names)} 中")
+    target_slots = tuple(int(i) for i in target_slot_indices)
+    if not target_slots or any(i < 0 or i >= num_slots for i in target_slots):
+        raise ValueError(f"非法 target_slot_indices={target_slots}（num_slots={num_slots}）")
+
+    if balanced:
+        bag_key = (env_key, env_id, target_slots)
+        bag = _TARGET_SLOT_BAGS.get(bag_key)
+        if not bag:
+            bag = list(target_slots)
+            random.shuffle(bag)
+            _TARGET_SLOT_BAGS[bag_key] = bag
+        chosen_slot = bag.pop()
+    else:
+        chosen_slot = random.choice(target_slots)
+
+    remaining_slots = [i for i in range(num_slots) if i != chosen_slot]
+    random.shuffle(remaining_slots)
+    rem_iter = iter(remaining_slots)
+    return [chosen_slot if name == target_object else next(rem_iter) for name in object_names]
+
+
 def randomize_object_slots(
     env: ManagerBasedEnv,
     env_ids: torch.Tensor,
@@ -129,6 +163,8 @@ def randomize_object_slots(
     xy_jitter_m: float = 0.015,
     yaw_jitter_rad: float = math.radians(20.0),
     balanced: bool = True,
+    target_object: str | None = None,
+    target_slot_indices: Sequence[int] | None = None,
 ) -> None:
     """将多个抓取物体分配到安全槽位并叠加 XY/Yaw 微扰；默认启用均衡洗牌袋避免小样本偏科。"""
     if len(env_ids) == 0:
@@ -141,8 +177,18 @@ def randomize_object_slots(
     env_id_list = env_ids.tolist()
     origins = env.scene.env_origins[env_ids]
     num_reset = len(env_id_list)
-    if balanced:
-        env_key = id(env)
+    env_key = id(env)
+    if target_object is not None and target_slot_indices is not None:
+        assignments = [
+            [
+                slot_centers_xy[idx]
+                for idx in _next_target_slot_assignment(
+                    env_key, env_id, object_names, num_slots, target_object, target_slot_indices, balanced
+                )
+            ]
+            for env_id in env_id_list
+        ]
+    elif balanced:
         assignments = [
             [slot_centers_xy[idx] for idx in _next_balanced_slot_indices(env_key, env_id, num_objects, num_slots)]
             for env_id in env_id_list
