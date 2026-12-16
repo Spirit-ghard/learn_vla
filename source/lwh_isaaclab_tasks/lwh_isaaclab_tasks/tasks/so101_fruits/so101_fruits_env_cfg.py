@@ -276,7 +276,13 @@ class LwhSO101FruitsSceneCfg(InteractiveSceneCfg):
         spawn=sim_utils.UsdFileCfg(
             usd_path=prop_usd_path("orange"),
             scale=(0.76, 0.76, 0.76),
-            func=make_rigid_mesh_spawner(mass=0.045, linear_damping=0.1, angular_damping=0.4),
+            func=make_rigid_mesh_spawner(
+                mass=0.085,
+                static_friction=0.50,
+                dynamic_friction=0.40,
+                linear_damping=0.10,
+                angular_damping=1.30,
+            ),
         ),
     )
 

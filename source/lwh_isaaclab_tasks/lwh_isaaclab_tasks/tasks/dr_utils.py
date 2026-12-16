@@ -438,11 +438,11 @@ def randomize_rigid_object_physics(
     env_ids: torch.Tensor,
     *,
     object_names: Sequence[str] = ("banana", "strawberry", "orange", "starfruit"),
-    mass_scale_range: tuple[float, float] = (0.70, 1.30),
-    static_friction_range: tuple[float, float] = (0.35, 0.60),
+    mass_scale_range: tuple[float, float] = (0.85, 1.15),
+    static_friction_range: tuple[float, float] = (0.48, 0.65),
     dynamic_friction_ratio_range: tuple[float, float] = (0.75, 0.90),
 ) -> None:
-    """DR-5：随机化抓取刚体的质量（±30%）与静/动摩擦系数（静摩擦 0.35~0.60，贴近裸 PLA 爪真实摩擦）。"""
+    """DR-5：随机化抓取刚体的质量（±15%）与摩擦系数（静摩擦 0.48~0.65，动摩擦为静摩擦的 0.75~0.90）。"""
     if len(env_ids) == 0:
         return
     env_ids_cpu = env_ids.to(device="cpu", dtype=torch.int32)
@@ -476,7 +476,7 @@ def randomize_rigid_object_physics(
         materials = view.get_material_properties().clone()
         static_f = torch.empty((len(env_ids_cpu),), dtype=materials.dtype).uniform_(*static_friction_range)
         ratio = torch.empty((len(env_ids_cpu),), dtype=materials.dtype).uniform_(*dynamic_friction_ratio_range)
-        dynamic_f = torch.clamp(static_f * ratio, min=0.25, max=0.55)
+        dynamic_f = static_f * ratio
 
         if materials.ndim == 3:
             num_shapes = materials.shape[1]
