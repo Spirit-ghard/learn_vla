@@ -180,16 +180,16 @@ def main() -> None:
         )
 
         # 为随机采样型策略（如 SmolVLA Flow Matching / Diffusion）注入逐次固定随机种子。
-        orig_get_chunk = policy_server._get_action_chunk
+        runtime_predict = policy_server._runtime_predict
         active_seed = {"value": args.seed}
 
-        def seeded_get_chunk(obs):
+        def seeded_predict(obs, **kwargs):
             torch.manual_seed(active_seed["value"])
             if torch.cuda.is_available():
                 torch.cuda.manual_seed_all(active_seed["value"])
-            return orig_get_chunk(obs)
+            return runtime_predict(obs, **kwargs)
 
-        policy_server._get_action_chunk = seeded_get_chunk
+        policy_server._runtime_predict = seeded_predict
 
         total_frames = len(dataset)
         indices = np.linspace(0, max(total_frames - 1, 0), num=min(args.num_samples, total_frames), dtype=int).tolist()
@@ -245,12 +245,10 @@ def main() -> None:
 
             with torch.inference_mode():
                 offline_obs = policy_server.preprocessor(offline_obs)
-                torch.manual_seed(step_seed)
-                if torch.cuda.is_available():
-                    torch.cuda.manual_seed_all(step_seed)
-                offline_raw = orig_get_chunk(offline_obs)
+                offline_raw = seeded_predict(offline_obs)
                 if offline_raw.ndim == 2:
                     offline_raw = offline_raw.unsqueeze(0)
+                offline_raw = offline_raw[:, :policy_server.actions_per_chunk]
                 offline_steps = []
                 for i in range(offline_raw.shape[1]):
                     out = policy_server.postprocessor(offline_raw[:, i, :])
