@@ -15,6 +15,7 @@ from typing import Any
 import grpc
 import numpy as np
 import torch
+from PIL import Image
 
 from .transport import services_pb2, services_pb2_grpc
 
@@ -28,6 +29,24 @@ AGGREGATE_FUNCTIONS: dict[str, Callable[[torch.Tensor, torch.Tensor], torch.Tens
     "average": lambda old, new: 0.5 * old + 0.5 * new,
     "conservative": lambda old, new: 0.7 * old + 0.3 * new,
 }
+
+
+@dataclass
+class AsyncPolicyClientConfig:
+    image_compression: str = "none"
+    jpeg_quality: int = 90
+
+
+def encode_observation(observation: dict, compression: str, quality: int) -> dict:
+    if compression == "none":
+        return observation
+    encoded = dict(observation)
+    for key, value in observation.items():
+        if isinstance(value, np.ndarray) and value.dtype == np.uint8 and value.ndim == 3 and value.shape[2] == 3:
+            buffer = io.BytesIO()
+            Image.fromarray(value).save(buffer, format="JPEG", quality=quality)
+            encoded[key] = {"__jpeg__": buffer.getvalue()}
+    return encoded
 
 
 @dataclass
@@ -98,10 +117,32 @@ class IsaacLabAsyncPolicyClient:
         policy_type: str | None = None,
         actions_per_chunk: int | None = None,
         rename_map: dict[str, str] | None = None,
+        rtc_enabled: bool = False,
+        rtc_execution_horizon: int = 10,
+        rtc_max_guidance_weight: float = 10.0,
+        rtc_prefix_attention_schedule: str = "LINEAR",
+        num_steps: int | None = None,
+        compile_model: bool = False,
+        fps: float = 30.0,
+        image_compression: str = "none",
+        jpeg_quality: int = 90,
     ) -> None:
+        if image_compression not in ("none", "jpeg") or not 1 <= jpeg_quality <= 100:
+            raise ValueError("Invalid image compression or JPEG quality")
+        self.image_compression = image_compression
+        self.jpeg_quality = jpeg_quality
+        self.rtc_enabled = rtc_enabled
+        self.rtc_execution_horizon = rtc_execution_horizon
+        self.fps = fps
+        self._chunk_id = None
+        self._chunk_start = 0
+        self._request_id = 0
+        self._request_times = {}
+        self._samples = {key: [] for key in ("upload_ms", "server_infer_ms", "rtt_ms", "discarded_frames")}
         self.timeout_s = timeout_s
         self.actions_per_chunk = actions_per_chunk
         self.chunk_size_threshold = chunk_size_threshold
+        aggregate_fn_name = "latest_only" if rtc_enabled else aggregate_fn_name
         self.aggregate_fn_name = aggregate_fn_name
         self.aggregate_fn = AGGREGATE_FUNCTIONS.get(aggregate_fn_name)
         if aggregate_fn_name != "crossfade" and self.aggregate_fn is None:
@@ -156,6 +197,12 @@ class IsaacLabAsyncPolicyClient:
             }
 
         self.policy_setup = {
+            "rtc_enabled": rtc_enabled,
+            "rtc_execution_horizon": rtc_execution_horizon,
+            "rtc_max_guidance_weight": rtc_max_guidance_weight,
+            "rtc_prefix_attention_schedule": rtc_prefix_attention_schedule,
+            "num_steps": num_steps,
+            "compile_model": compile_model,
             "policy_type": policy_type,
             "pretrained_name_or_path": policy_path,
             "lerobot_features": lerobot_features,
@@ -248,10 +295,16 @@ class IsaacLabAsyncPolicyClient:
 
         timed_observation = {
             "timestamp": time.time(),
-            "timestep": max(latest_action, 0),
+            "timestep": latest_action + 1,
             "must_go": must_go,
             "observation": raw_observation,
         }
+        self._request_id += 1
+        timed_observation["request_id"] = self._request_id
+        if self.rtc_enabled:
+            timed_observation.update(self._rtc_metadata())
+            if "prev_chunk_consumed_steps" in timed_observation:
+                timed_observation["timestep"] = timed_observation.pop("rtc_timestep")
         self.observation_pending.set()
         self.chunk_request_pending.set()
         self.chunk_request_started_at = time.perf_counter()
@@ -274,11 +327,16 @@ class IsaacLabAsyncPolicyClient:
                 continue
 
             upload_started = time.perf_counter()
+            with self.metrics_lock:
+                self._request_times[timed_observation["request_id"]] = upload_started
             try:
+                timed_observation["observation"] = encode_observation(
+                    timed_observation["observation"], self.image_compression, self.jpeg_quality)
                 payload = pickle.dumps(timed_observation, protocol=pickle.HIGHEST_PROTOCOL)
                 self.stub.SendObservations(send_bytes_in_chunks(payload), timeout=self.timeout_s)
                 upload_ms = (time.perf_counter() - upload_started) * 1000.0
                 with self.metrics_lock:
+                    self._samples["upload_ms"].append(upload_ms)
                     self.latest_upload_ms = upload_ms
                     self.total_upload_ms += upload_ms
                     self.minimum_upload_ms = min(self.minimum_upload_ms, upload_ms)
@@ -323,7 +381,13 @@ class IsaacLabAsyncPolicyClient:
                     self.minimum_chunk_latency_ms = min(self.minimum_chunk_latency_ms, chunk_latency_ms)
                     self.maximum_chunk_latency_ms = max(self.maximum_chunk_latency_ms, chunk_latency_ms)
 
-                self._aggregate_action_queues(incoming_actions)
+                with self.metrics_lock:
+                    started = self._request_times.pop(payload[0].get("request_id"), None)
+                    if started is not None:
+                        self._samples["rtt_ms"].append((time.perf_counter() - started) * 1000)
+                    if "server_infer_ms" in payload[0]:
+                        self._samples["server_infer_ms"].append(payload[0]["server_infer_ms"])
+                self._aggregate_action_queues(incoming_actions, payload[0].get("chunk_id"), payload[0].get("obs_timestep"))
                 self.action_chunk_size = max(self.action_chunk_size, len(incoming_actions))
                 self.received_chunks += 1
                 self.last_error = None
@@ -351,36 +415,63 @@ class IsaacLabAsyncPolicyClient:
                 "maximum_chunk_latency_ms": self.maximum_chunk_latency_ms,
             }
 
-    def _aggregate_action_queues(self, incoming_actions: list[TimedAction]) -> None:
+    def _aggregate_action_queues(self, incoming_actions: list[TimedAction], chunk_id=None, obs_timestep=None) -> None:
         """逐 timestep 聚合重叠 chunk。"""
-        future_queue: Queue[TimedAction] = Queue()
-        with self.action_queue_lock:
-            current_actions = {item.timestep: item.action for item in list(self.action_queue.queue)}
-        with self.latest_action_lock:
-            latest_action = self.latest_action
-
-        overlap_idx = 0
-        for new_action in incoming_actions:
-            if new_action.timestep <= latest_action:
-                continue
-            if new_action.timestep in current_actions:
-                old_action = current_actions[new_action.timestep]
-                if self.aggregate_fn_name == "crossfade":
-                    w_new = min(1.0, (overlap_idx + 1) / 9.0)
-                    new_action.action = (1.0 - w_new) * old_action + w_new * new_action.action
-                else:
-                    new_action.action = self.aggregate_fn(old_action, new_action.action)
-                overlap_idx += 1
-            future_queue.put(new_action)
-
-        with self.action_queue_lock:
+        # Lock consumption through replacement so a concurrently popped action cannot reappear.
+        with self.action_queue_lock, self.latest_action_lock:
+            current = {item.timestep: item.action for item in self.action_queue.queue}
+            future_queue = Queue()
+            discarded = max(0, self.latest_action + 1 - (incoming_actions[0].timestep if obs_timestep is None else obs_timestep))
+            overlap_idx = 0
+            for item in incoming_actions:
+                if item.timestep <= self.latest_action:
+                    continue
+                if item.timestep in current:
+                    if self.aggregate_fn_name == "crossfade":
+                        weight = min(1.0, (overlap_idx + 1) / 9.0)
+                        item.action = (1 - weight) * current[item.timestep] + weight * item.action
+                    else:
+                        item.action = self.aggregate_fn(current[item.timestep], item.action)
+                    overlap_idx += 1
+                future_queue.put(item)
             self.action_queue = future_queue
+            self._chunk_id = chunk_id
+            self._chunk_start = incoming_actions[0].timestep
+        with self.metrics_lock:
+            self._samples["discarded_frames"].append(discarded)
+
+    def _rtc_metadata(self) -> dict:
+        with self.action_queue_lock:
+            remaining = list(self.action_queue.queue)
+            if not remaining or self._chunk_id is None:
+                return {}
+            metadata = dict(rtc_timestep=remaining[0].timestep, prev_chunk_id=self._chunk_id,
+                            prev_chunk_consumed_steps=remaining[0].timestep - self._chunk_start,
+                            prev_chunk_left_over=[item.action.tolist() for item in remaining],
+                            execution_horizon=self.rtc_execution_horizon)
+        with self.metrics_lock:
+            samples = self._samples["rtt_ms"]
+            avg_rtt_s = float(np.mean(samples)) / 1000 if samples else 0
+            frames = self._samples["discarded_frames"][-5:]
+            delay = float(np.mean(frames)) if frames else avg_rtt_s * self.fps
+        metadata["inference_delay"] = max(1, round(delay))
+        return metadata
+
+    def get_latency_summary(self) -> dict:
+        with self.metrics_lock:
+            result = {}
+            for key, values in self._samples.items():
+                result[f"avg_{key}"] = float(np.mean(values)) if values else 0.0
+                result[f"p95_{key}"] = float(np.percentile(values, 95)) if values else 0.0
+                result[f"count_{key}"] = len(values)
+            result.update(total_chunks=self.received_chunks, dropped_observations=self.dropped_observations)
+            return result
 
     def pop_action(self) -> torch.Tensor | None:
         with self.action_queue_lock:
             if self.action_queue.empty():
                 return None
             timed_action = self.action_queue.get_nowait()
-        with self.latest_action_lock:
-            self.latest_action = timed_action.timestep
+            with self.latest_action_lock:
+                self.latest_action = timed_action.timestep
         return timed_action.action

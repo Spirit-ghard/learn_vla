@@ -28,7 +28,6 @@ ensure_isaac_runtime()
 
 from isaaclab.app import AppLauncher  # noqa: E402
 from sim_helpers import (  # noqa: E402
-    RateLimiter,
     configure_sim_env_cfg,
     require_prompt_arg,
     require_task_arg,
@@ -91,6 +90,13 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="可选覆盖（如 25 / 50 / 60）：留空时自动使用权重训练时的长度，传入正整数即可手动覆盖。",
     )
+    parser.add_argument("--image_compression", choices=("none", "jpeg"), default="none")
+    parser.add_argument("--jpeg_quality", type=int, default=90)
+    parser.add_argument("--rtc", action="store_true")
+    parser.add_argument("--rtc_execution_horizon", type=int, default=10)
+    parser.add_argument("--rtc_max_guidance_weight", type=float, default=10.0)
+    parser.add_argument("--num_steps", type=int, default=None)
+    parser.add_argument("--compile_model", action="store_true")
     parser.add_argument("--chunk_size_threshold", type=float, default=0.25, help="队列低于该比例时预取下一块。")
     parser.add_argument(
         "--aggregate_fn_name",
@@ -468,18 +474,25 @@ def main() -> None:
             actions_per_chunk=args_cli.actions_per_chunk,
             chunk_size_threshold=args_cli.chunk_size_threshold,
             aggregate_fn_name=args_cli.aggregate_fn_name,
+            image_compression=args_cli.image_compression,
+                jpeg_quality=args_cli.jpeg_quality,
+                rtc_enabled=args_cli.rtc,
+            rtc_execution_horizon=args_cli.rtc_execution_horizon,
+            rtc_max_guidance_weight=args_cli.rtc_max_guidance_weight,
+            num_steps=args_cli.num_steps,
+            compile_model=args_cli.compile_model,
             timeout_s=args_cli.timeout_s,
             joint_names=robot_joint_names,
             image_shape=tuple(first_cam.shape),
             camera_keys=list(active_cameras),
             rename_map=args_cli.rename_map,
+            fps=args_cli.policy_hz,
         )
         print("[策略客户端] 正在加载策略模型（由服务端从 checkpoint 自动解析模型契约）", flush=True)
         client.start()
 
         control_hz = 1.0 / env.step_dt
         policy_interval_steps = max(1, round(control_hz / args_cli.policy_hz))
-        rate_limiter = RateLimiter(simulation_app, control_hz)
         keyboard = PolicyKeyboard()
         keyboard.display_controls()
 
@@ -502,6 +515,7 @@ def main() -> None:
         )
 
         while simulation_app.is_running() and not interrupted:
+            tick_started = time.perf_counter()
             if args_cli.max_steps and control_steps >= args_cli.max_steps:
                 break
 
@@ -534,7 +548,6 @@ def main() -> None:
                     start_pending = False
                     episode_steps = 0
                     episode_started_at = time.perf_counter()
-                    rate_limiter.reset()
                     print(f"[策略客户端] 策略已开始：初始队列={client.queue_size()}", flush=True)
                 elif start_pending and time.perf_counter() >= first_chunk_deadline:
                     raise TimeoutError(
@@ -590,7 +603,7 @@ def main() -> None:
                 episode_steps = 0
                 print(f"[策略客户端] 环境结束并已重置：累计步数={control_steps}，等待再次按 B", flush=True)
 
-            rate_limiter.sleep()
+            time.sleep(max(0.0, 1.0 / control_hz - (time.perf_counter() - tick_started)))
     finally:
         signal.signal(signal.SIGINT, previous_handler)
         if keyboard is not None:

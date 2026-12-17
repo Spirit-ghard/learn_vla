@@ -12,19 +12,35 @@ import argparse
 import io
 import json
 import pickle
+import time
+import warnings
 from collections.abc import Iterator
 from concurrent import futures
 from pathlib import Path
 
 import grpc
+import numpy as np
+from PIL import Image
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parents[1]
 CLOUD_CKPT_DIR = Path("/root/gpufree-data/remote_infer_ckpt")
 LOCAL_CKPT_DIR = SCRIPT_DIR / "checkpoints"
-DEFAULT_CKPT_DIR = CLOUD_CKPT_DIR if CLOUD_CKPT_DIR.exists() else LOCAL_CKPT_DIR
+try:
+    DEFAULT_CKPT_DIR = CLOUD_CKPT_DIR if CLOUD_CKPT_DIR.exists() else LOCAL_CKPT_DIR
+except PermissionError:
+    DEFAULT_CKPT_DIR = LOCAL_CKPT_DIR
 LANGUAGE_CONDITIONED_POLICIES = frozenset({"smolvla", "pi0", "pi05", "groot", "xvla"})
+
+
+def decode_observation(observation: dict) -> dict:
+    decoded = dict(observation)
+    for key, value in observation.items():
+        if isinstance(value, dict) and "__jpeg__" in value:
+            with Image.open(io.BytesIO(value["__jpeg__"])) as image:
+                decoded[key] = np.array(image.convert("RGB"), dtype=np.uint8)
+    return decoded
 
 
 def parse_args() -> argparse.Namespace:
@@ -304,6 +320,57 @@ def _extract_postprocessed_action(output):
     return output
 
 
+def configure_runtime(policy, options):
+    """Apply optional runtime settings after checkpoint loading."""
+    import torch
+    if options.get("num_steps") is not None:
+        if options["num_steps"] < 1:
+            raise ValueError("num_steps must be positive")
+        policy.config.num_steps = options["num_steps"]
+    if options.get("rtc_enabled", False):
+        from lerobot.configs.types import RTCAttentionSchedule
+        from lerobot.policies.rtc.configuration_rtc import RTCConfig
+        if policy.config.type != "smolvla" or policy.config.adapt_to_pi_aloha:
+            raise ValueError("RTC requires SmolVLA without adapt_to_pi_aloha")
+        policy.config.rtc_config = RTCConfig(
+            enabled=True,
+            execution_horizon=options.get("rtc_execution_horizon", 10),
+            max_guidance_weight=options.get("rtc_max_guidance_weight", 10.0),
+            prefix_attention_schedule=RTCAttentionSchedule(options.get("rtc_prefix_attention_schedule", "LINEAR")),
+        )
+        policy.init_rtc_processor()
+    eager = policy.predict_action_chunk
+    if not options.get("compile_model", False):
+        return eager
+    try:
+        compiled = torch.compile(eager)
+    except Exception as exc:
+        warnings.warn(f"Compilation unavailable; using eager: {exc}")
+        return eager
+
+    def predict(*args, **kwargs):
+        nonlocal compiled
+        if compiled is None:
+            return eager(*args, **kwargs)
+        try:
+            return compiled(*args, **kwargs)
+        except Exception as exc:
+            warnings.warn(f"Compiled inference failed; using eager: {exc}")
+            compiled = None
+            return eager(*args, **kwargs)
+    return predict
+
+
+def rtc_prefix(cache, metadata):
+    """Never use wire joint angles as normalized RTC guidance."""
+    if cache is None or metadata.get("prev_chunk_id") != cache[0]:
+        return None
+    offset = int(metadata.get("prev_chunk_consumed_steps", -1))
+    if not 0 <= offset < cache[1].shape[1]:
+        return None
+    return cache[1][:, offset:].clone()
+
+
 def create_policy_server(config, *, ckpt_dir: Path, fixed_policy_path: Path | None):
     """包装官方 PolicyServer，统一所有模型的契约解析、训练一致预处理与跨版本传输。"""
     import torch
@@ -321,6 +388,8 @@ def create_policy_server(config, *, ckpt_dir: Path, fixed_policy_path: Path | No
         def __init__(self, server_config) -> None:
             super().__init__(server_config)
             self._checkpoint_contract: dict = {}
+            self._normalized_cache = None
+            self._chunk_id = 0
 
         def _predict_action_chunk(self, observation_t: TimedObservation):
             """所有策略统一走与训练一致的观测构造 + preprocessor/postprocessor 链路。"""
@@ -332,7 +401,27 @@ def create_policy_server(config, *, ckpt_dir: Path, fixed_policy_path: Path | No
             )
             observation = self.preprocessor(observation)
             self.last_processed_obs = observation_t
-            action_tensor = self._get_action_chunk(observation)
+            metadata = getattr(observation_t, "rtc_metadata", {})
+            kwargs = {}
+            if self._runtime_options.get("rtc_enabled", False):
+                prefix = rtc_prefix(self._normalized_cache, metadata)
+                if prefix is not None:
+                    kwargs = dict(prev_chunk_left_over=prefix,
+                                  inference_delay=max(1, int(metadata.get("inference_delay", 1))),
+                                  execution_horizon=int(metadata.get("execution_horizon", 10)))
+            device = torch.device(self.device)
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            started = time.perf_counter()
+            action_tensor = self._runtime_predict(observation, **kwargs)
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            infer_ms = (time.perf_counter() - started) * 1000
+            if action_tensor.ndim == 2:
+                action_tensor = action_tensor.unsqueeze(0)
+            action_tensor = action_tensor[:, :self.actions_per_chunk]
+            self._chunk_id += 1
+            self._normalized_cache = (self._chunk_id, action_tensor.detach().clone())
             if action_tensor.ndim == 2:
                 action_tensor = action_tensor.unsqueeze(0)
             _, chunk_size, _ = action_tensor.shape
@@ -341,11 +430,17 @@ def create_policy_server(config, *, ckpt_dir: Path, fixed_policy_path: Path | No
                 for i in range(chunk_size)
             ]
             action_tensor = torch.stack(processed_actions, dim=1).squeeze(0).detach().cpu()
-            return self._time_action_chunk(
+            timed_actions = self._time_action_chunk(
                 observation_t.get_timestamp(),
                 list(action_tensor),
                 observation_t.get_timestep(),
             )
+
+            for action in timed_actions:
+                action.wire_metadata = dict(server_infer_ms=infer_ms,
+                    obs_timestep=observation_t.get_timestep(), chunk_id=self._chunk_id,
+                    request_id=metadata.get("request_id"))
+            return timed_actions
 
         def SendPolicyInstructions(self, request, context):  # noqa: N802
             wire_config = pickle.loads(request.data)  # nosec B301: trusted client only.
@@ -376,20 +471,27 @@ def create_policy_server(config, *, ckpt_dir: Path, fixed_policy_path: Path | No
                 f"需语言指令={contract['requires_task_prompt']}",
                 flush=True,
             )
+            keys = ("rtc_enabled", "rtc_execution_horizon", "rtc_max_guidance_weight",
+                    "rtc_prefix_attention_schedule", "num_steps", "compile_model")
+            self._runtime_options = {key: wire_config.pop(key) for key in keys if key in wire_config}
             official_config = RemotePolicyConfig(**wire_config)
             official_request = services_pb2.PolicySetup(
                 data=pickle.dumps(official_config, protocol=pickle.HIGHEST_PROTOCOL)
             )
-            return super().SendPolicyInstructions(official_request, context)
+            response = super().SendPolicyInstructions(official_request, context)
+            self._runtime_predict = configure_runtime(self.policy, self._runtime_options)
+            self._normalized_cache = None
+            return response
 
         def SendObservations(self, request_iterator, context):  # noqa: N802
             wire_obs = pickle.loads(receive_bytes_in_chunks(request_iterator))  # nosec B301
             official_obs = TimedObservation(
                 timestamp=float(wire_obs["timestamp"]),
                 timestep=int(wire_obs["timestep"]),
-                observation=wire_obs["observation"],
+                observation=decode_observation(wire_obs["observation"]),
                 must_go=bool(wire_obs["must_go"]),
             )
+            official_obs.rtc_metadata = {k: v for k, v in wire_obs.items() if k != "observation"}
             payload = pickle.dumps(official_obs, protocol=pickle.HIGHEST_PROTOCOL)
             official_iterator = send_bytes_in_chunks(
                 payload,
@@ -401,11 +503,12 @@ def create_policy_server(config, *, ckpt_dir: Path, fixed_policy_path: Path | No
 
         def GetActions(self, request, context):  # noqa: N802
             response = super().GetActions(request, context)
-            if not response.data:
+            if not getattr(response, "data", None):
                 return services_pb2.Actions()
             official_actions = pickle.loads(response.data)  # nosec B301: local policy output.
             wire_actions = [
                 {
+                    **getattr(action, "wire_metadata", {}),
                     "timestamp": float(action.get_timestamp()),
                     "timestep": int(action.get_timestep()),
                     # 普通 list 避免 LeRobot NumPy 2.x 与 Isaac NumPy 1.x 的 pickle 路径不兼容。
