@@ -1,7 +1,7 @@
 # Project Knowledge Base (`lwh_robot_learning`)
 
 > Auto-loaded workspace knowledge base maintained via `.agents/skills/summary/SKILL.md` (`/summary`).  
-> Last Updated: 2026-12-02
+> Last Updated: 2026-12-18
 
 ## 1. Project Overview & Roadmap (`ROADMAP.md`)
 
@@ -14,7 +14,7 @@
   - **Exp 4 (+Cloud Headless True RL)**: Frozen `SmolVLA` (30 Hz) + lightweight 5–10 Hz **Residual SAC** adapter (`±0.05–0.08 rad` clip) trained on cloud headless parallel IsaacLab (`num_envs = 8–16`, 0/1 sparse container reward).
 - **Current Milestone**:
   - **Step 1 (Done & E2E Verified)**: Multi-object `fruits` scene finalized (4 fruits: `banana`, `strawberry`, `orange`, procedural 5-ribbed `starfruit`; 2 smooth 1:1 `8.8×4.2 cm` PP plastic bowls: `red_bowl`, `blue_bowl`), real-aligned `front`/`wrist` cameras, 5-item `reset` DR, tiered PhysX VRAM optimization, multi-task language prompt recording (`record_hdf5.py`), multi-HDF5 merger (`convert_hdf5_to_lerobot.py`), and **full E2E real-Leader HDF5 → LeRobotDataset v3 (video) → remote RTX 4090 `SmolVLA` training smoke test** (`10` steps, loss `1.861 → 0.967`) all verified green.
-  - **Next Immediate Step**: Collect the formal 4 × 20 = 80 seed HDF5 episodes (`2 target fruits × red_bowl/blue_bowl`), inspect via `view_hdf5_web.py`, merge into LeRobotDataset v3 (`video`), upload to `/root/gpufree-data/lwh_lerobot_data/`, and run full 20k-step Exp 1 `SmolVLA` training on cloud 4090.
+  - **Next Immediate Step**: Follow the 2-stage diagnostic plan in `ROADMAP.md` §12 and `待阅读/2026-12-18_草莓双槽位训练与50局验收报告.md`: (1) inspect the unfrozen 2k strawberry run's loss curve (`smolvla_2slot02_strawberry_unfreeze_2k_1218.log`) and continue training if loss still has clear room to drop; (2) run a **non-async / synchronous zero-lag pre-check** (diagnostic only, NOT final acceptance) to verify the model's intrinsic output quality before investing further in continuous async inference (`jpeg + rtc + num_steps=5 + compile_model` + diagnosing `P95 ~2.0s` tail spikes).
 
 ## 2. Environments, Hardware & Remote Server
 
@@ -83,3 +83,6 @@ Two independent tasks coexist, selectable via short aliases (`scripts/sim_helper
 - **Code Style**: Clean, readable, minimal defensive bloat; always verify physics/scripts/tests before declaring work finished.
 - **Safety**: Never delete/overwrite existing `datasets/` or `checkpoints/` (local or cloud `/root/gpufree-data/`); never commit `configs/remote_policy_server_config.py` or expose credentials.
 - **Training Default**: Always default `--save_freq=500` for `lerobot-train` commands (note: watch `/root/gpufree-data` disk space on long 20k runs). Every model's training command/script MUST support sliding-window early stopping (default `--patience 2`) + auto-pruning to keep only the best checkpoint + delayed auto-shutdown (default 10 min) via `scripts/remote_infer/train_with_early_stop.py`. When the user opens the remote server for training, directly launch the training job on the remote server inside a `tmux` session (with live log tee'd to `/root/gpufree-data/logs/`) and verify GPU utilization and initial steps. For every newly launched run, including a continuation from a checkpoint, give the user the exact copy-pasteable `tail -f` command for that run's log in the startup update.
+- **No Cheating / End-to-End Policy Only**: Strictly forbid replacing, supplementing, or "passing" acceptance with non-learning workarounds—including hardcoded pixel crops/color thresholds, open-loop demo trajectory replay, or simulator privileged state (ground-truth poses, physics Jacobians). Every acceptance result MUST come from the trained VLA/policy acting purely from its own observations.
+- **Inference Baseline, Pre-check Route & Exclusive GPU**: Before pursuing continuous async latency optimizations, first verify intrinsic model quality via a **non-async / synchronous zero-lag pre-check** (diagnostic only, NEVER counted as final acceptance). Continuous closed-loop policy evaluations and acceptance MUST use the verified low-latency baseline (`--image_compression jpeg --rtc --num_steps 5`, plus `--compile_model` once verified) without pauses. NEVER run training and closed-loop inference evaluation concurrently on the same GPU.
+- **Training & Eval Reporting Completeness**: Every training/evaluation report MUST record complete loss values (start/mid/end loss and effective epochs/steps for every stage, including unfrozen continuations), closed-loop `Touched / Lifted / Success`, actual control Hz, `avg / p95` RTT, and empty-queue steps. Do not abandon an under-trained run or change agreed experimental rules without explicit user confirmation.
