@@ -61,7 +61,7 @@ def parse_args() -> argparse.Namespace:
         help="可选：服务端直接固定使用该路径的 checkpoint（设置后忽略客户端传入的 --id）。",
     )
     parser.add_argument("--inference_latency", type=float, default=0.0, help="可选最小推理周期（秒）。")
-    parser.add_argument("--obs_queue_timeout", type=float, default=2.0, help="GetActions 等待新观测超时（秒）。")
+    parser.add_argument("--obs_queue_timeout", type=float, default=0.25, help="GetActions 等待新观测超时（秒，缩短以避免 reset 后 2s 阻塞）。")
     args = parser.parse_args()
     args.ckpt_dir = args.ckpt_dir.expanduser().resolve()
     if args.policy_path is not None:
@@ -441,6 +441,10 @@ def create_policy_server(config, *, ckpt_dir: Path, fixed_policy_path: Path | No
                     obs_timestep=observation_t.get_timestep(), chunk_id=self._chunk_id,
                     request_id=metadata.get("request_id"))
             return timed_actions
+
+        def Ready(self, request, context):  # noqa: N802
+            self._normalized_cache = None
+            return super().Ready(request, context)
 
         def SendPolicyInstructions(self, request, context):  # noqa: N802
             wire_config = pickle.loads(request.data)  # nosec B301: trusted client only.

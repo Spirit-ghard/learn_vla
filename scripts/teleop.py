@@ -25,6 +25,7 @@ from sim_helpers import (  # noqa: E402
     RateLimiter,
     add_teleop_args,
     configure_sim_env_cfg,
+    configure_viewport_to_camera,
     create_teleop_device,
     require_task_arg,
 )
@@ -68,7 +69,7 @@ def main() -> None:
         antialiasing_mode=args_cli.teleop_antialiasing_mode,
         rendering_mode=args_cli.teleop_rendering_mode,
         enable_dr=not args_cli.no_dr,
-        enable_visual_dr=not args_cli.no_visual_dr,
+        enable_visual_dr=args_cli.visual_dr and not args_cli.no_visual_dr,
         num_slots=args_cli.num_slots,
     )
 
@@ -98,6 +99,7 @@ def main() -> None:
 
     try:
         env.reset()
+        configure_viewport_to_camera(env, "front", 640, 480)
         teleop.reset()
         print(
             f"[遥操作] 已就绪：task={args_cli.task} device={args_cli.teleop_device} "

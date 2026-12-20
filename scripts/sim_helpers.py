@@ -16,6 +16,30 @@ TASK_DESCRIPTIONS: dict[str, str] = {
 }
 
 
+def configure_viewport_to_camera(env, camera_name: str = "front", width: int = 640, height: int = 480) -> bool:
+    """将 GUI 主 viewport 对齐到场景相机；headless 或 API 不可用时安全跳过。"""
+    try:
+        camera = env.scene[camera_name]
+        prim_path = str(camera.cfg.prim_path).replace("{ENV_REGEX_NS}", "/World/envs/env_0")
+        import omni.kit.viewport.utility as viewport_utility
+        window = viewport_utility.get_active_viewport_window()
+        if window is None:
+            return False
+        api = window.viewport_api
+        api.camera_path = prim_path
+        if hasattr(api, "resolution"):
+            api.resolution = (width, height)
+        if hasattr(api, "resolution_scale"):
+            api.resolution_scale = 1.0
+        if hasattr(api, "fill_frame"):
+            api.fill_frame = False
+        print(f"[Viewport] camera={prim_path} resolution={getattr(api, 'resolution', None)} fill_frame={getattr(api, 'fill_frame', None)}", flush=True)
+        return True
+    except Exception as exc:
+        print(f"[Viewport] skipped: {exc}", flush=True)
+        return False
+
+
 def resolve_task_name(task_or_alias: str) -> str:
     """将简短场景 ID（如 table / fruits）解析为完整的 Gym 任务名。"""
     return TASK_ALIASES.get(task_or_alias.strip().lower(), task_or_alias)
@@ -87,8 +111,9 @@ def configure_sim_env_cfg(
     rendering_mode: str | None = None,
     disable_timeout: bool = True,
     enable_dr: bool = True,
-    enable_visual_dr: bool = True,
+    enable_visual_dr: bool = False,
     num_slots: int = 4,
+    target_object: str | None = None,
 ) -> None:
     """按运行参数统一裁剪相机、地面、渲染间隔和超时配置。"""
     cameras_to_remove = {
@@ -121,10 +146,13 @@ def configure_sim_env_cfg(
     if not enable_dr and hasattr(env_cfg, "set_domain_randomization"):
         env_cfg.set_domain_randomization(False)
     else:
-        if not enable_visual_dr and hasattr(env_cfg, "set_visual_dr"):
-            env_cfg.set_visual_dr(False)
+        if hasattr(env_cfg, "set_visual_dr"):
+            env_cfg.set_visual_dr(enable_visual_dr)
         if hasattr(env_cfg, "set_num_slots"):
-            env_cfg.set_num_slots(num_slots)
+            if target_object is None:
+                env_cfg.set_num_slots(num_slots)
+            else:
+                env_cfg.set_num_slots(num_slots, target_object=target_object)
 
     if hasattr(env_cfg, "sync_physx_gpu_buffers"):
         env_cfg.sync_physx_gpu_buffers()
@@ -169,7 +197,12 @@ def add_teleop_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--no_visual_dr",
         action="store_true",
-        help="仅关闭光照/桌面/材质外观 DR，保留槽位洗牌与物理参数。",
+        help="兼容参数，关闭光照/桌面/物体材质外观 DR。",
+    )
+    parser.add_argument(
+        "--visual_dr",
+        action="store_true",
+        help="启用光照、桌面和物体材质外观 DR，默认关闭。",
     )
     parser.add_argument(
         "--num_slots",

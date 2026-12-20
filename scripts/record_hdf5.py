@@ -15,6 +15,7 @@ from isaac_runtime import ensure_isaac_runtime
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT = PROJECT_ROOT / "datasets/hdf5/lwh_so101_table.hdf5"
+AUTO_PROMPT = "Pick up the strawberry and place it in the red bowl."
 
 ensure_isaac_runtime()
 
@@ -23,6 +24,7 @@ from sim_helpers import (  # noqa: E402
     RateLimiter,
     add_teleop_args,
     configure_sim_env_cfg,
+    configure_viewport_to_camera,
     create_teleop_device,
     require_prompt_arg,
     require_task_arg,
@@ -44,6 +46,24 @@ def next_available_output_path(path: Path) -> Path:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="录制 LWH IsaacLab 遥操作数据到 HDF5。")
     add_teleop_args(parser)
+    parser.add_argument(
+        "--target_object",
+        choices=["banana", "strawberry", "orange", "starfruit"],
+        help="指定在 Slot 0 和 Slot 2 间轮换的水果（仅 fruits 两槽位模式，默认 orange）。",
+    )
+    parser.add_argument("--auto_attempts", type=int, default=0, help="自动尝试抓草莓放红碗的局数。")
+    parser.add_argument(
+        "--auto_slot",
+        choices=["alternate", "slot01", "slot02"],
+        default="alternate",
+        help="自动采集目标槽位；slot01/slot02 固定首/第三个工作槽，默认交替。",
+    )
+    parser.add_argument(
+        "--only_target_object",
+        action="store_true",
+        help="自动采集时从场景中移除非目标水果，并仅对目标水果应用位姿与物理 DR。",
+    )
+    parser.add_argument("--physics_only", action="store_true", help="仅运行自动抓放的物理诊断。")
     parser.add_argument(
         "--prompt",
         "--task_description",
@@ -71,13 +91,31 @@ def parse_args() -> argparse.Namespace:
     AppLauncher.add_app_launcher_args(parser)
 
     args = parser.parse_args()
-    if args.headless:
+    if args.auto_attempts < 0 or (args.physics_only and not args.auto_attempts):
+        parser.error("--auto_attempts 必须非负，且 --physics_only 需要启用自动抓放。")
+    if args.physics_only and args.output is not None:
+        parser.error("--physics_only 不生成 HDF5。")
+    if args.headless and not args.auto_attempts:
         parser.error("HDF5 录制需要 GUI 窗口，请不要传入 --headless。")
     if args.overwrite and args.append:
         parser.error("--overwrite 和 --append 不能同时使用。")
 
     raw_task = args.task
     args.task = require_task_arg(parser, raw_task)
+    if args.auto_attempts:
+        if args.task != "Lwh-SO101-Fruits-v0" or args.no_dr or args.num_slots != 2:
+            parser.error("自动抓放需要 fruits 场景、--num_slots 2 和槽位随机化。")
+        if args.target_object not in (None, "strawberry") or args.task_description not in (None, AUTO_PROMPT):
+            parser.error(f"当前自动抓放任务为 {AUTO_PROMPT!r}")
+        args.target_object = "strawberry"
+        args.task_description = AUTO_PROMPT
+        args.teleop_device = "so101leader"
+    elif args.only_target_object:
+        parser.error("--only_target_object 仅适用于自动抓放采集。")
+    if args.target_object is not None and (
+        args.task != "Lwh-SO101-Fruits-v0" or args.num_slots != 2 or args.no_dr
+    ):
+        parser.error("--target_object 需要 fruits 场景、--num_slots 2 和槽位随机化。")
     task_alias = raw_task.strip().lower()
     args.task_description = require_prompt_arg(
         parser,
@@ -87,18 +125,19 @@ def parse_args() -> argparse.Namespace:
     if args.record_fps <= 0:
         parser.error("--record_fps 必须大于 0。")
     if args.output is None:
-        args.output = (
-            PROJECT_ROOT / "datasets/hdf5/lwh_so101_fruits.hdf5"
-            if task_alias == "fruits" or args.task == "Lwh-SO101-Fruits-v0"
-            else DEFAULT_OUTPUT
-        )
+        if args.auto_attempts:
+            args.output = PROJECT_ROOT / "datasets/hdf5/auto_strawberry_red_bowl.hdf5"
+        elif task_alias == "fruits" or args.task == "Lwh-SO101-Fruits-v0":
+            args.output = PROJECT_ROOT / "datasets/hdf5/lwh_so101_fruits.hdf5"
+        else:
+            args.output = DEFAULT_OUTPUT
     args.requested_output = args.output.expanduser().resolve()
     args.output = (
         args.requested_output
         if (args.overwrite or args.append)
         else next_available_output_path(args.requested_output)
     )
-    args.enable_cameras = True
+    args.enable_cameras = not args.physics_only
     if args.rendering_mode is None and args.teleop_rendering_mode is not None:
         args.rendering_mode = args.teleop_rendering_mode
     return args
@@ -259,14 +298,19 @@ class HDF5TeleopRecorder:
         self._episode_started_at = time.perf_counter()
         return episode_index
 
-    def append_frame(self, *, policy_observation: dict[str, torch.Tensor], action: torch.Tensor, env) -> None:
+    def append_frame(
+        self, *, policy_observation: dict[str, torch.Tensor], action: torch.Tensor, env,
+        timestamp: float | None = None,
+    ) -> None:
         action_array = to_numpy(action, squeeze_env=True).astype(np.float32, copy=True)
         state_array = to_numpy(policy_observation["joint_pos"], squeeze_env=True).astype(np.float32, copy=True)
 
         frame: dict[str, Any] = {
             "observation/state": state_array,
             "action": action_array,
-            "timestamp": np.float64(time.perf_counter() - self._episode_started_at),
+            "timestamp": np.float64(
+                time.perf_counter() - self._episode_started_at if timestamp is None else timestamp
+            ),
             "frame_index": np.int64(self._episode_frames),
             "episode_index": np.int64(self._episode_index),
             "task": self.task,
@@ -411,7 +455,7 @@ class HDF5TeleopRecorder:
                 group.create_dataset(key, data=array, compression=compression)
 
 
-def main() -> None:
+def build_env():
     if args_cli.num_envs != 1:
         raise ValueError("HDF5 录制只支持 --num_envs 1。")
     if args_cli.output != args_cli.requested_output:
@@ -428,11 +472,106 @@ def main() -> None:
         antialiasing_mode=args_cli.teleop_antialiasing_mode,
         rendering_mode=args_cli.teleop_rendering_mode,
         enable_dr=not args_cli.no_dr,
-        enable_visual_dr=not args_cli.no_visual_dr,
+        enable_visual_dr=args_cli.visual_dr and not args_cli.no_visual_dr,
         num_slots=args_cli.num_slots,
+        target_object=args_cli.target_object,
     )
 
-    env = gym.make(args_cli.task, cfg=env_cfg).unwrapped
+    if args_cli.auto_attempts and args_cli.auto_slot != "alternate":
+        target_slot = 0 if args_cli.auto_slot == "slot01" else 2
+        env_cfg.events.randomize_object_slots.params["target_slot_indices"] = (target_slot,)
+
+    if args_cli.only_target_object:
+        for object_name in ("banana", "orange", "starfruit"):
+            delattr(env_cfg.scene, object_name)
+        env_cfg.events.randomize_object_slots.params["object_names"] = ("strawberry",)
+        env_cfg.events.dr_object_physics.params["object_names"] = ("strawberry",)
+
+    if args_cli.physics_only:
+        for camera in ("front", "wrist", "overview"):
+            if hasattr(env_cfg.scene, camera):
+                delattr(env_cfg.scene, camera)
+                delattr(env_cfg.observations.policy, camera)
+    return gym.make(args_cli.task, cfg=env_cfg).unwrapped
+
+
+def run_auto_episode(env, controller, recorder, stride: int) -> str:
+    observations, _ = env.reset()
+    hold = controller.robot.data.joint_pos.clone()
+    for _ in range(20):
+        observations, _, _, _, _ = env.step(hold)
+    if recorder is not None:
+        bowl = controller.bowl.init_state
+        recorder.begin_episode(
+            env.scene.get_state(is_relative=True),
+            container_poses={"red_bowl": [*bowl.pos, *bowl.rot]},
+        )
+
+    for ticks, (_, action) in enumerate(controller.episode_actions()):
+        if not simulation_app.is_running():
+            return "interrupted"
+        if recorder is not None and ticks % stride == 0:
+            recorder.append_frame(
+                policy_observation=observations["policy"],
+                action=action,
+                env=env,
+                timestamp=ticks * env.step_dt,
+            )
+        observations, _, _, _, _ = env.step(action)
+    return controller.outcome
+
+
+def record_automatically(env) -> None:
+    from pick_place import StrawberryPickPlace
+
+    controller = StrawberryPickPlace(env)
+    control_hz = 1.0 / env.step_dt
+    stride = max(1, round(control_hz / args_cli.record_fps))
+    recorder = None
+    if not args_cli.physics_only:
+        camera_keys = [key for key in ("front", "wrist", "overview") if key in env.scene.keys()]
+        recorder = HDF5TeleopRecorder(
+            args_cli.output, task=args_cli.task, task_description=args_cli.task_description,
+            fps=round(control_hz / stride), joint_names=list(controller.robot.joint_names),
+            camera_keys=camera_keys, training_camera_keys=[key for key in camera_keys if key != "overview"],
+            visualization_camera_keys=[key for key in camera_keys if key == "overview"],
+            action_dim=6, teleop_device="scripted_ik", append=args_cli.append,
+            overwrite=args_cli.overwrite, compression=args_cli.compression,
+            chunk_size=args_cli.chunk_size, min_frames=args_cli.min_frames,
+        )
+    successful = 0
+    try:
+        with torch.inference_mode():
+            for attempt in range(1, args_cli.auto_attempts + 1):
+                outcome = run_auto_episode(env, controller, recorder, stride)
+                if recorder is not None:
+                    if outcome == "success" and recorder.episode_frames >= recorder.min_frames:
+                        recorder.finish_episode(success=True, outcome=outcome)
+                    else:
+                        if outcome == "success":
+                            outcome = "too_few_frames"
+                        recorder.discard_episode(reason=outcome)
+                successful += outcome == "success"
+                print(f"[自动抓放] {attempt}/{args_cli.auto_attempts} slot={controller.slot} {outcome}", flush=True)
+                if outcome == "interrupted":
+                    break
+    finally:
+        if recorder is not None:
+            recorder.close()
+    print(f"[自动抓放] 成功 {successful}/{attempt}", flush=True)
+
+
+def main() -> None:
+    env = build_env()
+    if args_cli.auto_attempts:
+        try:
+            record_automatically(env)
+        finally:
+            env.close()
+        return
+    with torch.inference_mode():
+        env.reset()
+    configure_viewport_to_camera(env, "front", 640, 480)
     teleop = None
     recorder: HDF5TeleopRecorder | None = None
     pending_reset: str | None = None

@@ -29,6 +29,7 @@ ensure_isaac_runtime()
 from isaaclab.app import AppLauncher  # noqa: E402
 from sim_helpers import (  # noqa: E402
     configure_sim_env_cfg,
+    configure_viewport_to_camera,
     require_prompt_arg,
     require_task_arg,
 )
@@ -90,19 +91,20 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="可选覆盖（如 25 / 50 / 60）：留空时自动使用权重训练时的长度，传入正整数即可手动覆盖。",
     )
-    parser.add_argument("--image_compression", choices=("none", "jpeg"), default="none")
+    parser.add_argument("--image_compression", choices=("none", "jpeg"), default="jpeg")
     parser.add_argument("--jpeg_quality", type=int, default=90)
-    parser.add_argument("--rtc", action="store_true")
-    parser.add_argument("--rtc_execution_horizon", type=int, default=10)
-    parser.add_argument("--rtc_max_guidance_weight", type=float, default=10.0)
-    parser.add_argument("--num_steps", type=int, default=None)
+    parser.add_argument("--rtc", action="store_true", default=True)
+    parser.add_argument("--no_rtc", dest="rtc", action="store_false")
+    parser.add_argument("--rtc_execution_horizon", type=int, default=8)
+    parser.add_argument("--rtc_max_guidance_weight", type=float, default=4.0)
+    parser.add_argument("--num_steps", type=int, default=5)
     parser.add_argument("--compile_model", action="store_true")
-    parser.add_argument("--chunk_size_threshold", type=float, default=0.25, help="队列低于该比例时预取下一块。")
+    parser.add_argument("--chunk_size_threshold", type=float, default=0.72, help="队列低于该比例时预取下一块。")
     parser.add_argument(
         "--aggregate_fn_name",
-        default="crossfade",
+        default=None,
         choices=["crossfade", "weighted_average", "latest_only", "average", "conservative"],
-        help="重叠动作块的融合方式。",
+        help="重叠动作块的融合方式（留空时 RTC 默认 latest_only，非 RTC 默认 crossfade）。",
     )
     parser.add_argument("--policy_hz", type=float, default=30.0, help="动作队列消费频率（默认 30Hz，与录制频率一致）。")
     parser.add_argument("--timeout_s", type=float, default=5.0, help="gRPC 请求超时时间（秒）。")
@@ -110,6 +112,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ground_mode", default="off", choices=["off", "on"], help="是否启用大地面。")
     parser.add_argument("--render_interval", type=int, default=2, help="每次渲染对应的物理步数。")
     parser.add_argument("--max_action_delta", type=float, default=0.25, help="单步最大关节目标变化（rad），0 表示关闭。")
+    parser.add_argument("--action_ema", type=float, default=0.0, help="可选机械臂关节一阶 EMA 平滑系数 (0,1]，如 0.7（0 表示关闭；夹爪保持原速）。")
     parser.add_argument(
         "--task_description",
         "--prompt",
@@ -123,6 +126,11 @@ def parse_args() -> argparse.Namespace:
         help="可选覆盖：JSON 格式相机键映射；留空时由服务端从权重 train_config.json / config.json 自动解析。",
     )
     parser.add_argument("--no_dr", action="store_true", help="关闭仿真 reset 域随机化（用于无 DR 对照验收）。")
+    parser.add_argument("--no_visual_dr", action="store_true")
+    parser.add_argument("--visual_dr", action="store_true", help="启用光照、桌面和物体材质外观 DR，默认关闭。")
+    parser.add_argument("--num_slots", type=int, choices=(2, 4), default=4)
+    parser.add_argument("--target_object", choices=("banana", "strawberry", "orange", "starfruit"), default=None)
+    parser.add_argument("--rendering_mode", choices=("performance", "balanced", "quality"), default=None)
     parser.add_argument("--max_steps", type=int, default=0, help="最大仿真步数，0 表示持续运行。")
     parser.add_argument("--log_interval", type=int, default=60, help="状态日志间隔（仿真步）。")
     AppLauncher.add_app_launcher_args(parser)
@@ -404,8 +412,12 @@ def clamp_action(
     device: str,
     previous_action: torch.Tensor,
     max_delta: float,
+    action_ema: float = 0.0,
 ) -> torch.Tensor:
     action = action.reshape(1, -1).to(device=device, dtype=torch.float32)
+    if 0.0 < action_ema < 1.0 and action.shape[1] > 1:
+        action = action.clone()
+        action[:, :-1] = action_ema * action[:, :-1] + (1.0 - action_ema) * previous_action[:, :-1]
     if max_delta > 0:
         action = previous_action + torch.clamp(action - previous_action, min=-max_delta, max=max_delta)
     return action
@@ -450,6 +462,10 @@ def main() -> None:
             ground_mode=args_cli.ground_mode,
             render_interval=args_cli.render_interval,
             enable_dr=not args_cli.no_dr,
+            enable_visual_dr=args_cli.visual_dr and not args_cli.no_visual_dr,
+            num_slots=args_cli.num_slots,
+            target_object=args_cli.target_object,
+            rendering_mode=args_cli.rendering_mode,
         )
 
         env = gym.make(args_cli.task, cfg=env_cfg).unwrapped
@@ -461,6 +477,7 @@ def main() -> None:
 
         with torch.inference_mode():
             observations, _ = env.reset()
+        configure_viewport_to_camera(env, "front", 640, 480)
         active_cameras = tuple(key for key in DEFAULT_POLICY_CAMERAS if key in observations["policy"])
         if not active_cameras:
             raise RuntimeError(f"当前仿真观测中未找到任何策略相机：{DEFAULT_POLICY_CAMERAS}")
@@ -473,7 +490,7 @@ def main() -> None:
             policy_device=args_cli.policy_device,
             actions_per_chunk=args_cli.actions_per_chunk,
             chunk_size_threshold=args_cli.chunk_size_threshold,
-            aggregate_fn_name=args_cli.aggregate_fn_name,
+            aggregate_fn_name=args_cli.aggregate_fn_name or ("latest_only" if args_cli.rtc else "crossfade"),
             image_compression=args_cli.image_compression,
                 jpeg_quality=args_cli.jpeg_quality,
                 rtc_enabled=args_cli.rtc,
@@ -568,6 +585,7 @@ def main() -> None:
                         device=env.device,
                         previous_action=last_action,
                         max_delta=args_cli.max_action_delta,
+                        action_ema=args_cli.action_ema,
                     )
 
                 if client.ready_to_send_observation():

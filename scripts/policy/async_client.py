@@ -434,6 +434,9 @@ class IsaacLabAsyncPolicyClient:
                         item.action = self.aggregate_fn(current[item.timestep], item.action)
                     overlap_idx += 1
                 future_queue.put(item)
+            if future_queue.empty():
+                # Ignore fully stale/late chunks so they neither wipe remaining actions nor corrupt RTC state.
+                return
             self.action_queue = future_queue
             self._chunk_id = chunk_id
             self._chunk_start = incoming_actions[0].timestep

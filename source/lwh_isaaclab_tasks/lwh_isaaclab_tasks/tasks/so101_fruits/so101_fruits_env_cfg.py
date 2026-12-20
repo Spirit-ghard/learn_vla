@@ -40,7 +40,7 @@ wrist_camera_pos = (-0.01191, 0.0662, -0.02179)
 wrist_camera_rot_xyz_deg = (-46.181, -9.993, -4.197)
 
 # front 相机位姿（手外眼，以 base 为 parent）
-front_camera_pos = (0.0, -0.21717, 0.68679)
+front_camera_pos = (0.0, -0.20545, 0.52257)
 front_camera_rot_xyz_deg = (0.0, 0.0, 0.0)
 
 # overview 相机位姿
@@ -61,8 +61,8 @@ table_top_z = 0.04
 
 # 4 个抓取物体初始位姿（按 UI 实调位置与朝向对齐；开启 DR 时在 4 个槽位间随机洗牌）
 GRASP_OBJECT_NAMES = ("banana", "strawberry", "orange", "starfruit")
-banana_init_pos = (0.148, -0.395, table_top_z + 0.002)
-banana_init_rot_xyz_deg = (0.0, 0.0, 36.554)
+banana_init_pos = (0.148, -0.395, 0.0567)
+banana_init_rot_xyz_deg = (-98.451, -2.459, -13.280)
 strawberry_init_pos = (0.420, -0.305, table_top_z + 0.002)
 orange_init_pos = (0.25, -0.35741, table_top_z + 0.002)
 starfruit_init_pos = (0.33634, -0.31, table_top_z + 0.002)
@@ -258,14 +258,24 @@ class LwhSO101FruitsSceneCfg(InteractiveSceneCfg):
         ),
     )
 
-    # 2. 草莓（红锥形，约 4.5 cm）
+    # 2. 草莓（红锥形，约 4.5 cm；防弹飞同时提高接触检测与微距 rest_offset，减轻夹爪视觉穿模）
     strawberry: RigidObjectCfg = RigidObjectCfg(
         prim_path="{ENV_REGEX_NS}/Strawberry",
         init_state=RigidObjectCfg.InitialStateCfg(pos=strawberry_init_pos, rot=(1.0, 0.0, 0.0, 0.0)),
         spawn=sim_utils.UsdFileCfg(
             usd_path=prop_usd_path("strawberry"),
             scale=(1.0, 1.0, 1.0),
-            func=make_rigid_mesh_spawner(mass=0.03),
+            func=make_rigid_mesh_spawner(
+                mass=0.045,
+                static_friction=0.65,
+                dynamic_friction=0.55,
+                linear_damping=0.50,
+                angular_damping=1.50,
+                max_depenetration_velocity=0.35,
+                contact_offset=0.003,
+                rest_offset=0.001,
+                approximation="convexDecomposition",
+            ),
         ),
     )
 
@@ -380,13 +390,11 @@ class LwhSO101FruitsEventCfg:
         },
     )
 
-    # 4 项轻量级 Sim2Real reset DR（默认开启，可经 set_domain_randomization(False) 关闭对照）
-    # 说明：dr_camera_poses 默认关闭（None），避免小样本人工种子采集期出现“物体移动 vs 相机晃动”手眼映射歧义；
-    # 相机外参微扰留待 Exp 3 离线 1-to-N 多视角重渲染时按需开启（同一真实动作配多视角画面）。
-    dr_lighting = EventTerm(func=dr_utils.randomize_lighting, mode="reset")
-    dr_table_appearance = EventTerm(func=dr_utils.randomize_table_appearance, mode="reset")
+    # 外观 DR 默认关闭，按需通过 --visual_dr 显式开启。
+    dr_lighting: EventTerm | None = None
+    dr_table_appearance: EventTerm | None = None
     dr_camera_poses: EventTerm | None = None
-    dr_props_appearance = EventTerm(func=dr_utils.randomize_props_appearance, mode="reset")
+    dr_props_appearance: EventTerm | None = None
     dr_object_physics = EventTerm(
         func=dr_utils.randomize_rigid_object_physics,
         mode="reset",
@@ -497,12 +505,18 @@ class LwhSO101FruitsEnvCfg(ManagerBasedRLEnvCfg):
                 setattr(self.events, term_name, None)
 
     def set_visual_dr(self, enabled: bool) -> None:
-        """仅开关外观/环境 DR（光照、桌面色差、物体明暗、相机扰动），保留槽位洗牌与物理参数。"""
-        if enabled:
-            return
-        for term_name in ("dr_lighting", "dr_table_appearance", "dr_props_appearance", "dr_camera_poses"):
-            if hasattr(self.events, term_name):
-                setattr(self.events, term_name, None)
+        """开关外观 DR，保留物体位姿随机化与物理参数。"""
+        terms = {
+            "dr_lighting": dr_utils.randomize_lighting,
+            "dr_table_appearance": dr_utils.randomize_table_appearance,
+            "dr_props_appearance": dr_utils.randomize_props_appearance,
+        }
+        for term_name, func in terms.items():
+            setattr(
+                self.events,
+                term_name,
+                EventTerm(func=func, mode="reset") if enabled else None,
+            )
 
     def set_num_slots(self, num_slots: int, *, target_object: str = "orange") -> None:
         """设置槽位随机模式：4=全 4 槽位拉丁方阵均衡；2=Slot 0 与 Slot 2 严格 1:1 互换且保留其余 3 个水果。"""

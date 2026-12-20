@@ -99,7 +99,7 @@ class SO101Keyboard:
         )
 
     def _on_keyboard_event(self, event, *args, **kwargs) -> None:
-        key_name = event.input.name
+        key_name = event.input.name if hasattr(event.input, "name") else str(event.input)
         if event.type == carb.input.KeyboardEventType.KEY_PRESS:
             if key_name == "B":
                 self._started = True
