@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import random
 import signal
 import time
 import traceback
@@ -64,6 +66,11 @@ def parse_args() -> argparse.Namespace:
         help="自动采集时从场景中移除非目标水果，并仅对目标水果应用位姿与物理 DR。",
     )
     parser.add_argument("--physics_only", action="store_true", help="仅运行自动抓放的物理诊断。")
+    parser.add_argument(
+        "--no_stratified_pose",
+        action="store_true",
+        help="关闭自动采集的目标物体分层均匀铺点，回退为纯随机采样。",
+    )
     parser.add_argument(
         "--prompt",
         "--task_description",
@@ -495,8 +502,87 @@ def build_env():
     return gym.make(args_cli.task, cfg=env_cfg).unwrapped
 
 
-def run_auto_episode(env, controller, recorder, stride: int) -> str:
+def _build_stratified_pose_offsets(
+    num_samples: int,
+    xy_jitter_m: float,
+    yaw_jitter_rad: float,
+) -> list[tuple[float, float, float]]:
+    """Build exact-N stratified 2D XY grid + Latin-hypercube Yaw offsets to eliminate sampling holes."""
+    if num_samples <= 0:
+        return []
+    rows = max(1, round(num_samples**0.5))
+    base_cols, extra = divmod(num_samples, rows)
+    xy_points: list[tuple[float, float]] = []
+    for r in range(rows):
+        cols = base_cols + (1 if r < extra else 0)
+        x_lo = -xy_jitter_m + 2.0 * xy_jitter_m * (r / rows)
+        x_hi = -xy_jitter_m + 2.0 * xy_jitter_m * ((r + 1) / rows)
+        for c in range(cols):
+            y_lo = -xy_jitter_m + 2.0 * xy_jitter_m * (c / cols)
+            y_hi = -xy_jitter_m + 2.0 * xy_jitter_m * ((c + 1) / cols)
+            xy_points.append((random.uniform(x_lo, x_hi), random.uniform(y_lo, y_hi)))
+
+    yaws = [
+        random.uniform(
+            -yaw_jitter_rad + 2.0 * yaw_jitter_rad * (i / num_samples),
+            -yaw_jitter_rad + 2.0 * yaw_jitter_rad * ((i + 1) / num_samples),
+        )
+        for i in range(num_samples)
+    ]
+    random.shuffle(yaws)
+    offsets = [(dx, dy, yaw) for (dx, dy), yaw in zip(xy_points, yaws)]
+    random.shuffle(offsets)
+    return offsets
+
+
+def _apply_target_pose_offset(
+    env,
+    fruit_asset,
+    slot_centers_xy: list[tuple[float, float]],
+    dx: float,
+    dy: float,
+    yaw_rad: float,
+) -> int:
+    """Override target fruit XY/Yaw inside its assigned slot before settling."""
+    from lwh_isaaclab_tasks.tasks.dr_utils import _quat_from_euler_xyz_deg, _quat_mul
+
+    origin = env.scene.env_origins[0]
+    cur_rel_xy = fruit_asset.data.root_pos_w[0, :2] - origin[:2]
+    slots_t = origin.new_tensor(slot_centers_xy)
+    slot_idx = int(torch.linalg.vector_norm(slots_t - cur_rel_xy, dim=1).argmin())
+    slot_x, slot_y = slot_centers_xy[slot_idx]
+
+    env_ids = torch.tensor([0], device=env.device, dtype=torch.long)
+    root_state = fruit_asset.data.default_root_state[env_ids].clone()
+    root_state[0, 0] = origin[0] + slot_x + dx
+    root_state[0, 1] = origin[1] + slot_y + dy
+    root_state[0, 2] = origin[2] + root_state[0, 2]
+    base_q = tuple(float(v) for v in root_state[0, 3:7].tolist())
+    new_q = _quat_mul(_quat_from_euler_xyz_deg(0.0, 0.0, math.degrees(yaw_rad)), base_q)
+    root_state[0, 3:7] = torch.tensor(new_q, device=root_state.device, dtype=root_state.dtype)
+    root_state[:, 7:] = 0.0
+    fruit_asset.write_root_state_to_sim(root_state, env_ids=env_ids)
+    return slot_idx
+
+
+def run_auto_episode(
+    env,
+    controller,
+    recorder,
+    stride: int,
+    pose_offset: tuple[float, float, float] | None = None,
+) -> tuple[str, tuple[float, float, float] | None]:
     observations, _ = env.reset()
+    applied_offset = None
+    if pose_offset is not None:
+        slot_params = env.cfg.events.randomize_object_slots.params
+        _apply_target_pose_offset(
+            env,
+            controller.fruit,
+            list(slot_params["slot_centers_xy"]),
+            *pose_offset,
+        )
+        applied_offset = pose_offset
     hold = controller.robot.data.joint_pos.clone()
     for _ in range(20):
         observations, _, _, _, _ = env.step(hold)
@@ -509,7 +595,7 @@ def run_auto_episode(env, controller, recorder, stride: int) -> str:
 
     for ticks, (_, action) in enumerate(controller.episode_actions()):
         if not simulation_app.is_running():
-            return "interrupted"
+            return "interrupted", applied_offset
         if recorder is not None and ticks % stride == 0:
             recorder.append_frame(
                 policy_observation=observations["policy"],
@@ -518,7 +604,7 @@ def run_auto_episode(env, controller, recorder, stride: int) -> str:
                 timestamp=ticks * env.step_dt,
             )
         observations, _, _, _, _ = env.step(action)
-    return controller.outcome
+    return controller.outcome, applied_offset
 
 
 def record_automatically(env) -> None:
@@ -539,11 +625,38 @@ def record_automatically(env) -> None:
             overwrite=args_cli.overwrite, compression=args_cli.compression,
             chunk_size=args_cli.chunk_size, min_frames=args_cli.min_frames,
         )
+
+    pose_plan: list[tuple[float, float, float]] = []
+    if not args_cli.no_stratified_pose:
+        slot_params = env.cfg.events.randomize_object_slots.params
+        xy_jitter_m = float(slot_params.get("xy_jitter_m", 0.015))
+        yaw_jitter_rad = float(slot_params.get("yaw_jitter_rad", 0.34906585))
+        if args_cli.auto_slot == "alternate":
+            half_a = (args_cli.auto_attempts + 1) // 2
+            half_b = args_cli.auto_attempts - half_a
+            plan_a = _build_stratified_pose_offsets(half_a, xy_jitter_m, yaw_jitter_rad)
+            plan_b = _build_stratified_pose_offsets(half_b, xy_jitter_m, yaw_jitter_rad)
+            for idx in range(max(len(plan_a), len(plan_b))):
+                if idx < len(plan_a):
+                    pose_plan.append(plan_a[idx])
+                if idx < len(plan_b):
+                    pose_plan.append(plan_b[idx])
+        else:
+            pose_plan = _build_stratified_pose_offsets(args_cli.auto_attempts, xy_jitter_m, yaw_jitter_rad)
+        print(
+            f"[自动抓放] 启用分层均匀铺点：N={len(pose_plan)}, "
+            f"XY=±{xy_jitter_m * 1000:.1f}mm, Yaw=±{yaw_jitter_rad * 180.0 / 3.14159265:.1f}°",
+            flush=True,
+        )
+
     successful = 0
+    recorded_offsets: list[tuple[float, float, float]] = []
+    attempt = 0
     try:
         with torch.inference_mode():
             for attempt in range(1, args_cli.auto_attempts + 1):
-                outcome = run_auto_episode(env, controller, recorder, stride)
+                planned = pose_plan[attempt - 1] if attempt - 1 < len(pose_plan) else None
+                outcome, applied = run_auto_episode(env, controller, recorder, stride, pose_offset=planned)
                 if recorder is not None:
                     if outcome == "success" and recorder.episode_frames >= recorder.min_frames:
                         recorder.finish_episode(success=True, outcome=outcome)
@@ -551,14 +664,33 @@ def record_automatically(env) -> None:
                         if outcome == "success":
                             outcome = "too_few_frames"
                         recorder.discard_episode(reason=outcome)
-                successful += outcome == "success"
-                print(f"[自动抓放] {attempt}/{args_cli.auto_attempts} slot={controller.slot} {outcome}", flush=True)
+                if outcome == "success":
+                    successful += 1
+                    if applied is not None:
+                        recorded_offsets.append(applied)
+                offset_msg = (
+                    f" dx={applied[0]*1000:+.1f}mm dy={applied[1]*1000:+.1f}mm yaw={applied[2]*180/3.14159265:+.1f}°"
+                    if applied is not None
+                    else ""
+                )
+                print(f"[自动抓放] {attempt}/{args_cli.auto_attempts} slot={controller.slot} {outcome}{offset_msg}", flush=True)
                 if outcome == "interrupted":
                     break
     finally:
         if recorder is not None:
             recorder.close()
     print(f"[自动抓放] 成功 {successful}/{attempt}", flush=True)
+    if recorded_offsets:
+        q_pp = sum(1 for dx, dy, _ in recorded_offsets if dx >= 0 and dy >= 0)
+        q_pm = sum(1 for dx, dy, _ in recorded_offsets if dx >= 0 and dy < 0)
+        q_mp = sum(1 for dx, dy, _ in recorded_offsets if dx < 0 and dy >= 0)
+        q_mm = sum(1 for dx, dy, _ in recorded_offsets if dx < 0 and dy < 0)
+        hotspot = sum(1 for dx, dy, _ in recorded_offsets if dx > 0.010 and abs(dy) < 0.005)
+        print(
+            f"[自动抓放] 分布校验：四象限(+X+Y/+X-Y/-X+Y/-X-Y)={q_pp}/{q_pm}/{q_mp}/{q_mm}，"
+            f"+X边缘热点(dx>10mm,|dy|<5mm)={hotspot}条",
+            flush=True,
+        )
 
 
 def main() -> None:

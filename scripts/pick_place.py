@@ -134,7 +134,7 @@ class StrawberryPickPlace:
         elevated = grasp + self.up * ((0.105 if across_arm else 0.075) + self.height_jitter)
         lift = grasp + self.up * (0.090 + self.height_jitter)
         jaw = 0.85 if across_arm else 0.72
-        close_jaw = 0.06
+        close_jaw = -0.15
         if retry:
             jaw = 0.95
             grasp = grasp + grasp.new_tensor([-0.015, 0.0, 0.0])
@@ -157,10 +157,10 @@ class StrawberryPickPlace:
     def place(self) -> None:
         bowl = self.origin + self.origin.new_tensor(self.bowl.init_state.pos)
         transfer = bowl + self.up * (0.120 + self.height_jitter)
-        release = bowl + self.up * (0.068 + 0.5 * self.height_jitter)
-        close_jaw = 0.06
-        # Faster flowing carry -> lower -> release -> retreat.
-        yield from self.move_glide("carry", transfer, close_jaw, 0.92, 0.55, early_tol=0.015, settle_tol=0.008)
+        release = bowl + self.up * (0.062 + 0.5 * self.height_jitter)
+        close_jaw = -0.15
+        # Smooth carry (gentler peak speed to prevent slip) -> lower -> release -> retreat.
+        yield from self.move_glide("carry", transfer, close_jaw, 1.02, 0.55, early_tol=0.015, settle_tol=0.008)
         yield from self.move_glide("lower", release, close_jaw, 0.58, 0.55, settle_tol=0.005, max_settle_steps=40)
         opened = self.command.clone()
         opened[0, 5] = 0.90

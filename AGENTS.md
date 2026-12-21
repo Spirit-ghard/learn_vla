@@ -1,7 +1,7 @@
 # Project Knowledge Base (`lwh_robot_learning`)
 
 > Auto-loaded workspace knowledge base maintained via `.agents/skills/summary/SKILL.md` (`/summary`).  
-> Last Updated: 2026-12-21
+> Last Updated: 2026-12-22
 
 ## 1. Project Overview & Roadmap (`ROADMAP.md`)
 
@@ -14,7 +14,7 @@
   - **Exp 4 (+Cloud Headless True RL)**: Frozen `SmolVLA` (30 Hz) + lightweight 5–10 Hz **Residual SAC** adapter (`±0.05–0.08 rad` clip) trained on cloud headless parallel IsaacLab (`num_envs = 8–16`, 0/1 sparse container reward).
 - **Current Milestone**:
   - **Step 1 (Done & E2E Verified)**: Multi-object `fruits` scene finalized (4 fruits: `banana`, `strawberry`, `orange`, procedural 5-ribbed `starfruit`; 2 smooth 1:1 `8.8×4.2 cm` PP plastic bowls: `red_bowl`, `blue_bowl`), real-aligned `front`/`wrist` cameras, 5-item `reset` DR, tiered PhysX VRAM optimization, multi-task language prompt recording (`record_hdf5.py`), multi-HDF5 merger (`convert_hdf5_to_lerobot.py`), and **full E2E real-Leader HDF5 → LeRobotDataset v3 (video) → remote RTX 4090 `SmolVLA` training smoke test** (`10` steps, loss `1.861 → 0.967`) all verified green.
-  - **Next Immediate Step**: Single-slot `strawberry → red_bowl` (`Slot 0`) passed **50-ep formal acceptance at `44/50 (88.0%)`** (`Touched/Lifted = 48/50 = 96.0%`, `joint_action` jitter cut `-44%` to `175.1 revs/ep`, `RTT = 262.9 / 362.5 ms`) using **`smooth60_cont @ 005000` + OptA + `--action_ema 0.75`** (see `待阅读/2026-12-21_草莓60条平滑数据与去抖50局正式验收报告.md`). Next: either scale `Slot 0` with 20–30 edge/recovery demos toward `95%+`, or reuse the smooth `60/60` auto-collector to expand to `Slot 2` and other fruits/bowls (`Exp 2` erasure & multi-task mainline).
+  - **Next Immediate Step**: Single-slot `strawberry → red_bowl` (`Slot 0`) passed **50-ep formal acceptance at `50/50 (100.0%)`** (`15/15` pilot, `Touched/Lifted/Success = 50/50`, `underflows = 0`, `RTT = 256.6 / 346.8 ms`, `5.21 s/ep`) using **`uniform60 @ 004500` + OptA + `--action_ema 0.75`** (`scripts/record_hdf5.py` stratified 2D+LHS pose sampling + `scripts/pick_place.py` `close_jaw=-0.15`, see `待阅读/2026-12-22_草莓Slot0均匀60条满分50局验收与四槽位计划.md`). Next: extend `scripts/pick_place.py` + stratified `record_hdf5.py` locally (0 cloud GPU cost) to **all 4 slots (120 eps = 4 × 30)**, then warm-start mix-train from `uniform60 @ 004500` (~6.5k steps in 1.5h on 4090) before expanding to multi-fruit/2-bowl and `Exp 2` erasure.
 
 ## 2. Environments, Hardware & Remote Server
 
@@ -79,7 +79,7 @@ Two independent tasks coexist, selectable via short aliases (`scripts/sim_helper
 ## 5. User Preferences & Guardrails
 
 - **Communication**: Concise Chinese replies with clickable `file://` links; provide copy-pasteable commands without unnecessary complexity, and ALWAYS include `cd /home/a/lwh_code/lwh_robot_learning` (or `cd /root/gpufree-data/lwh_robot_learning` on remote) at the start so the user can paste and run directly from any directory.
-- **Evaluation Reporting**: Include the corresponding playable evaluation videos in the chat whenever delivering an evaluation report. Use plain Chinese labels that identify the model and test conditions. Keep evaluations and videos outside the Git repository by default. When the user asks for a report in the repository, save the report under `待阅读/` and keep `ROADMAP.md` concise. Commit videos only when explicitly requested.
+- **Evaluation Reporting**: Include the corresponding playable evaluation videos in the chat whenever delivering an evaluation report. Always group/split evaluation videos so successful episodes are together (`_success.mp4`) and failed episodes are together (`_fail.mp4`), and list failed episode timestamps when relevant. Use plain Chinese labels that identify the model and test conditions. Keep evaluations and videos outside the Git repository by default. When the user asks for a report in the repository, save the report under `待阅读/` and keep `ROADMAP.md` concise. Commit videos only when explicitly requested.
 - **Evaluation episode gate**: Start each new evaluation with a 15-episode pilot using the standard inference settings. Continue to the 50-episode acceptance run only when the pilot success rate is high enough to justify it. Record the pilot and acceptance results separately, with per-task/slot counts when applicable. Never describe a 15-episode pilot as the 50-episode acceptance result.
 - **Code Style**: Clean, readable, minimal defensive bloat; always verify physics/scripts/tests before declaring work finished.
 - **Safety**: Never delete/overwrite existing `datasets/` or `checkpoints/` (local or cloud `/root/gpufree-data/`); never commit `configs/remote_policy_server_config.py` or expose credentials.
