@@ -433,16 +433,35 @@ def randomize_props_appearance(
                         inp.GetAttr().Set(roughness)
 
 
+# 物理 DR 摩擦/质量版本表（与 STRAWBERRY_PHYSICS_PROFILES 配套，方便随时回滚）
+OBJECT_PHYSICS_DR_PROFILES: dict[str, dict[str, tuple[float, float]]] = {
+    # v1（2026-12-21）：旧版低摩擦（静 0.48~0.65，动低至 0.36）
+    "v1_stone_legacy": {
+        "mass_scale_range": (0.85, 1.15),
+        "static_friction_range": (0.48, 0.65),
+        "dynamic_friction_ratio_range": (0.75, 0.90),
+    },
+    # v2（2026-12-23）：贴合真实水果 + 硅胶防滑指垫（静 0.80~1.05，动为静摩擦 0.85~0.95）
+    "v2_realistic_fruit": {
+        "mass_scale_range": (0.85, 1.15),
+        "static_friction_range": (0.80, 1.05),
+        "dynamic_friction_ratio_range": (0.85, 0.95),
+    },
+}
+ACTIVE_OBJECT_PHYSICS_DR_PROFILE = "v2_realistic_fruit"
+_ACTIVE_DR_PHYS = OBJECT_PHYSICS_DR_PROFILES[ACTIVE_OBJECT_PHYSICS_DR_PROFILE]
+
+
 def randomize_rigid_object_physics(
     env: ManagerBasedEnv,
     env_ids: torch.Tensor,
     *,
     object_names: Sequence[str] = ("banana", "strawberry", "orange", "starfruit"),
-    mass_scale_range: tuple[float, float] = (0.85, 1.15),
-    static_friction_range: tuple[float, float] = (0.48, 0.65),
-    dynamic_friction_ratio_range: tuple[float, float] = (0.75, 0.90),
+    mass_scale_range: tuple[float, float] = _ACTIVE_DR_PHYS["mass_scale_range"],
+    static_friction_range: tuple[float, float] = _ACTIVE_DR_PHYS["static_friction_range"],
+    dynamic_friction_ratio_range: tuple[float, float] = _ACTIVE_DR_PHYS["dynamic_friction_ratio_range"],
 ) -> None:
-    """DR-5：随机化抓取刚体的质量（±15%）与摩擦系数（静摩擦 0.48~0.65，动摩擦为静摩擦的 0.75~0.90）。"""
+    """DR-5：随机化抓取刚体的质量（±15%）与摩擦系数（默认走 ACTIVE_OBJECT_PHYSICS_DR_PROFILE）。"""
     if len(env_ids) == 0:
         return
     env_ids_cpu = env_ids.to(device="cpu", dtype=torch.int32)

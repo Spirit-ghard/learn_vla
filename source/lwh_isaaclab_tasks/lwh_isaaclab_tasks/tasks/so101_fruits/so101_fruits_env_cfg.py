@@ -81,6 +81,36 @@ CONTAINER_CENTERS_XY = {
     "blue_bowl": (0.54, -0.503),
 }
 
+# 草莓物理参数版本表（保留历史档位便于一键回滚与消融对照）
+STRAWBERRY_PHYSICS_PROFILES: dict[str, dict[str, float | str]] = {
+    # v1（2026-12-21）：45g + 0.65/0.55，配合旧 DR(0.48-0.65) 偏重偏滑，偶发 2-4mm 偏心挤滑
+    "v1_stone_legacy": {
+        "mass": 0.045,
+        "static_friction": 0.65,
+        "dynamic_friction": 0.55,
+        "linear_damping": 0.50,
+        "angular_damping": 1.50,
+        "max_depenetration_velocity": 0.35,
+        "contact_offset": 0.003,
+        "rest_offset": 0.001,
+        "approximation": "convexDecomposition",
+    },
+    # v2（2026-12-23）：20g 贴合真实草莓/道具重量 + 0.95/0.85 模拟硅胶防滑指垫，保留防弹飞/防穿模接触参数
+    "v2_realistic_fruit": {
+        "mass": 0.020,
+        "static_friction": 0.95,
+        "dynamic_friction": 0.85,
+        "linear_damping": 0.50,
+        "angular_damping": 1.50,
+        "max_depenetration_velocity": 0.35,
+        "contact_offset": 0.003,
+        "rest_offset": 0.001,
+        "approximation": "convexDecomposition",
+    },
+}
+ACTIVE_STRAWBERRY_PHYSICS_PROFILE = "v2_realistic_fruit"
+_STRAWBERRY_PHYS = STRAWBERRY_PHYSICS_PROFILES[ACTIVE_STRAWBERRY_PHYSICS_PROFILE]
+
 
 def quat_from_euler_xyz_deg(rot_xyz_deg: tuple[float, float, float]) -> tuple[float, float, float, float]:
     """把 UI 里的 XYZ 欧拉角转换为四元数 (w, x, y, z)。"""
@@ -265,17 +295,7 @@ class LwhSO101FruitsSceneCfg(InteractiveSceneCfg):
         spawn=sim_utils.UsdFileCfg(
             usd_path=prop_usd_path("strawberry"),
             scale=(1.0, 1.0, 1.0),
-            func=make_rigid_mesh_spawner(
-                mass=0.045,
-                static_friction=0.65,
-                dynamic_friction=0.55,
-                linear_damping=0.50,
-                angular_damping=1.50,
-                max_depenetration_velocity=0.35,
-                contact_offset=0.003,
-                rest_offset=0.001,
-                approximation="convexDecomposition",
-            ),
+            func=make_rigid_mesh_spawner(**_STRAWBERRY_PHYS),
         ),
     )
 

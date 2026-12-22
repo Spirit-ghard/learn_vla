@@ -652,28 +652,53 @@ def record_automatically(env) -> None:
     successful = 0
     recorded_offsets: list[tuple[float, float, float]] = []
     attempt = 0
+    fill_stratified = recorder is not None and bool(pose_plan)
+    pending_plan = list(pose_plan)
+    max_attempts = (
+        args_cli.auto_attempts + max(10, args_cli.auto_attempts // 3)
+        if fill_stratified
+        else args_cli.auto_attempts
+    )
     try:
         with torch.inference_mode():
-            for attempt in range(1, args_cli.auto_attempts + 1):
-                planned = pose_plan[attempt - 1] if attempt - 1 < len(pose_plan) else None
+            while attempt < max_attempts:
+                if fill_stratified and not pending_plan:
+                    break
+                attempt += 1
+                if fill_stratified:
+                    planned = pending_plan.pop(0)
+                else:
+                    planned = pose_plan[attempt - 1] if attempt - 1 < len(pose_plan) else None
                 outcome, applied = run_auto_episode(env, controller, recorder, stride, pose_offset=planned)
+                retried = bool(getattr(controller, "retried", False))
+                keep = outcome == "success" and (not fill_stratified or not retried)
                 if recorder is not None:
-                    if outcome == "success" and recorder.episode_frames >= recorder.min_frames:
+                    if keep and recorder.episode_frames >= recorder.min_frames:
                         recorder.finish_episode(success=True, outcome=outcome)
                     else:
-                        if outcome == "success":
+                        if outcome == "success" and retried and fill_stratified:
+                            outcome = "retried_discarded"
+                        elif outcome == "success":
                             outcome = "too_few_frames"
                         recorder.discard_episode(reason=outcome)
-                if outcome == "success":
+                        keep = False
+                if keep:
                     successful += 1
                     if applied is not None:
                         recorded_offsets.append(applied)
+                elif fill_stratified and planned is not None and outcome != "interrupted":
+                    pending_plan.append(planned)
                 offset_msg = (
                     f" dx={applied[0]*1000:+.1f}mm dy={applied[1]*1000:+.1f}mm yaw={applied[2]*180/3.14159265:+.1f}°"
                     if applied is not None
                     else ""
                 )
-                print(f"[自动抓放] {attempt}/{args_cli.auto_attempts} slot={controller.slot} {outcome}{offset_msg}", flush=True)
+                retry_msg = " [RETRIED]" if retried else ""
+                print(
+                    f"[自动抓放] {successful}/{args_cli.auto_attempts} (try {attempt}) "
+                    f"slot={controller.slot} {outcome}{retry_msg}{offset_msg}",
+                    flush=True,
+                )
                 if outcome == "interrupted":
                     break
     finally:
